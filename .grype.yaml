@@ -33,3 +33,40 @@ ignore:
   - vulnerability: CVE-2026-89147
     package:
       name: net-snmp-libs
+  # 2026-12-03: sqlite-libs 3.53.4-r0 is flagged High for four advisories:
+  # CVE-2026-119586 (command injection through the sqlite3 shell's .recover
+  # output), CVE-2026-119379 (heap overflow in the session extension's
+  # sqlite3changeset_apply) and CVE-2026-119373 / CVE-2026-119374 (heap
+  # overflows in FTS5). Each needs a process that opens a crafted database,
+  # applies a crafted changeset or runs the sqlite3 shell. The Probe image
+  # has the library only as a dependency of the python3 package: no Probe
+  # program imports sqlite3 (grep of ha_soc_probe/ that day; netscan.py is
+  # stdlib only and opens no database), and the sqlite3 shell (the separate
+  # sqlite package) is not installed. Alpine 3.24 still ships 3.53.4-r0 and
+  # its secdb lists no fix (checked that day; edge has 3.54.1-r0). apk
+  # upgrade in the Dockerfile picks the fix up the day it is published.
+  # Review when Alpine 3.24 publishes a newer sqlite or if any Probe
+  # program starts using sqlite3 (backlog.md).
+  - vulnerability: CVE-2026-119586
+    package:
+      name: sqlite-libs
+  - vulnerability: CVE-2026-119379
+    package:
+      name: sqlite-libs
+  - vulnerability: CVE-2026-119374
+    package:
+      name: sqlite-libs
+  - vulnerability: CVE-2026-119373
+    package:
+      name: sqlite-libs
+  # 2026-12-03: python3 3.14.10-r2 is flagged High for CVE-2026-119170, a
+  # regression in how hashlib enforces FIPS algorithms. The CVE record
+  # states that only Python 3.14.10 is affected and only when OpenSSL runs
+  # in FIPS mode (python/cpython#160923). The Probe image does not
+  # configure the OpenSSL FIPS provider, so the affected path is not
+  # active. Alpine 3.24 and edge ship no 3.14.11 yet (checked that day);
+  # apk upgrade picks it up when published. Review when Alpine publishes
+  # python3 3.14.11 or later (backlog.md).
+  - vulnerability: CVE-2026-119170
+    package:
+      name: python3
