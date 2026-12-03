@@ -34,9 +34,11 @@
 profile ha_soc_probe flags=(attach_disconnected,mediate_deleted) {
   #include <abstractions/base>
 
-  # Capabilities: NET_ADMIN and NET_RAW are the firewall feature
-  # (iptables/ip6tables against the host's netfilter; the verified
-  # container capability set is the Docker default plus these two).
+  # Capabilities: NET_ADMIN is the firewall feature (iptables/ip6tables
+  # against the host's netfilter) and is the only capability config.yaml
+  # requests. NET_RAW was only ever present as a Docker default; no Probe
+  # service is known to use it, and the rule below stays until the
+  # reduced capability test in docs/operations.md has passed on a device.
   # SETUID/SETGID are for s6-setuidgid dropping the port scanner to nobody
   # and for snmpd dropping to its separate ha_soc_snmp account; neither
   # regains privilege afterwards.
