@@ -42,7 +42,6 @@ export class HaSocPanel extends LitElement {
   static styles = css`
     :host {
       display: block;
-      background: var(--primary-background-color);
       min-height: 100vh;
       container-type: inline-size;
     }

@@ -17,10 +17,19 @@
     "unifiprotect",
     "usb"
   ],
+  "categories": [
+    "computers_network.monitoring",
+    "computers_network.routers_network"
+  ],
   "codeowners": [
     "@strife1012"
   ],
   "config_flow": true,
+  "connectivity": [
+    "cloud",
+    "host",
+    "network"
+  ],
   "dependencies": [
     "http",
     "panel_custom",

@@ -360,12 +360,28 @@ make this icon show up in either place, submit `icon.png` and
 contribution guide. Until that PR merges, HA/HACS show a generic
 placeholder instead, that's expected, not a bug here.
 
+<!-- ha-marketplace:exclude-start -->
 ## Installation
 
-1. Copy `custom_components/ha_soc/` into your Home Assistant `config/custom_components/` directory (or add this repo as a custom repository in the Marketplace on Home Assistant 2026.11 and newer, or in HACS on older versions).
-2. Restart Home Assistant.
-3. Settings → Devices & Services → Add Integration → **HA SOC**.
-4. A **SOC** panel appears in the sidebar (admin accounts only).
+Install it from the Marketplace, which is built into Home Assistant since 2026.11 and
+replaces HACS:
+
+[![Open your Home Assistant instance and open a repository in the Marketplace.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=trooperthorn&repository=ha_Int_soc&category=integration)
+
+The badge opens this repository in the Marketplace of your own Home Assistant. If the
+Marketplace does not know the repository yet, it offers to add it as a custom
+repository first. Then install HA SOC and restart Home Assistant.
+
+Manual install: copy `custom_components/ha_soc/` into your Home Assistant
+`config/custom_components/` directory and restart Home Assistant.
+<!-- ha-marketplace:exclude-end -->
+
+## Setup
+
+Requirements: Home Assistant 2026.12.0 or later.
+
+1. Settings → Devices & Services → Add Integration → **HA SOC**.
+2. A **SOC** panel appears in the sidebar (admin accounts only).
 
 ## Versioning
 

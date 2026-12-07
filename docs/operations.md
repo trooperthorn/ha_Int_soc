@@ -236,6 +236,18 @@ Install HA SOC Terminal from the repository's app store entry and start it (it d
 
 SFTP: set `sftp_authorized_keys` and `sftp_enabled` in the app's options, map a host port to container port 2222 under the app's Network settings, restart the app, and read the host key fingerprint from its log. If the log says "bad ownership or modes for chroot directory", the configuration directory is not root-owned or is group or world writable, which sshd refuses by design; fix the ownership on the host rather than the config. Client: `sftp -P <host port> root@<home assistant address>`.
 
+### Terminal app reduced capability test
+
+The source review (security.md, "Terminal app capabilities and multicast, reviewed for Supervisor 2026.12") found no use of `NET_RAW`, `MKNOD`, `AUDIT_WRITE` or `SETFCAP`; this procedure is the device-side proof and has not been run yet. The open question is sshd and `AUDIT_WRITE`. It needs Supervisor 2026.09.3 or newer and `ha` CLI 5.1.0 or newer.
+
+1. The feature flags apply to the whole installation: every app whose container is created while they are on, by a restart or an update, gets the reduced set. `app_reduced_capabilities` drops `MKNOD`, `AUDIT_WRITE` and `SETFCAP`; `app_drop_net_raw` drops `NET_RAW`. Turn both on: `ha supervisor options --feature-flag app_drop_net_raw=true --feature-flag app_reduced_capabilities=true`. `ha supervisor info` shows the state of the flags.
+2. Set `sftp_enabled` and `sftp_authorized_keys`, map a host port to 2222 as above, and restart HA SOC Terminal. Capabilities are fixed when a container is created, and a restart recreates it.
+3. Open a terminal session from the HA SOC panel and run `grep CapBnd /proc/self/status`. The developer blog post gives `00000000000405fb` for an app that requests nothing, which this app does.
+4. From another machine, `sftp -P <host port> root@<home assistant address>`, then `ls`, `put` a scratch file, `get` it back and `rm` it. A login that succeeds answers the open question: sshd does not need `AUDIT_WRITE`.
+5. Read the app log for the line that records the accepted key and for `Operation not permitted` or an error that names audit, and the host log (`ha host logs`) for AppArmor denials naming `ha_soc_terminal`. Also run one command from the panel's one-shot run, which uses the 7682 listener.
+6. Only if the login fails and the log points at the audit record: add `AUDIT_WRITE` to `privileged` in `config.yaml` and `capability audit_write,` to `apparmor.txt`, because the profile denies the capability too, and record the result in decisions.md.
+7. To go back, set both flags to `false` and restart the app. A backup restored onto a new installation does not carry the flags and runs with the new defaults.
+
 ## Probe add-on
 
 ### Privileges and options (config.yaml)
