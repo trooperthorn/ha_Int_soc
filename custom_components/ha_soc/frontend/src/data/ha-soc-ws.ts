@@ -1237,7 +1237,26 @@ export interface HaLogEntry {
 }
 
 // Mirrors entity_remap.py's async_find_references()/async_apply_remap(); nothing implies a fix until apply returns.
-export type EntityRemapKind = "automation" | "script" | "scene" | "dashboard" | "helper" | "other";
+// "integration" is another integration's config entry (rewritten only per location, on request);
+// "storage" is an integration's own storage file such as Alarmo's (never rewritten).
+export type EntityRemapKind =
+  | "automation"
+  | "script"
+  | "scene"
+  | "dashboard"
+  | "helper"
+  | "integration"
+  | "storage"
+  | "other";
+
+export interface EntityRemapLocation {
+  // Present on config-entry locations: the exact path rewriteEntryReference sends back.
+  path?: (string | number)[];
+  label: string;
+  rewritable: boolean;
+  // Storage locations: false when the referencing item is switched off inside the integration.
+  active?: boolean;
+}
 
 export interface EntityRemapReferenceItem {
   kind: EntityRemapKind;
@@ -1246,6 +1265,17 @@ export interface EntityRemapReferenceItem {
   editable: boolean;
   reason: string | null;
   template_only: boolean;
+  domain?: string;
+  rewritable?: boolean;
+  locations?: EntityRemapLocation[];
+  entry_disabled?: boolean;
+}
+
+// A configured storage source this pass could not read; a result without it is not an all-clear.
+export interface StorageSourceNotRead {
+  domain: string;
+  name: string;
+  error: string | null;
 }
 
 export interface EntityRemapReport {
@@ -1255,24 +1285,93 @@ export interface EntityRemapReport {
   scene: EntityRemapReferenceItem[];
   dashboard: EntityRemapReferenceItem[];
   helper: EntityRemapReferenceItem[];
+  // Optional for older backends.
+  integration?: EntityRemapReferenceItem[];
+  storage?: EntityRemapReferenceItem[];
   other: EntityRemapReferenceItem[];
   total_count: number;
   editable_count: number;
+  rewritable_count?: number;
+  sources_not_read?: StorageSourceNotRead[];
   paths: { automation: string; script: string; scene: string };
 }
 
 export interface EntityRemapApplyResult {
   old_entity_id: string;
   new_entity_id: string;
-  fixed: Record<EntityRemapKind, number>;
+  fixed: Partial<Record<EntityRemapKind, number>>;
   errors: string[];
   // Pre-rewrite snapshot paths under .storage/ha_soc_remap/ (kept 30 days); optional for older backends.
   backups?: string[];
 }
 
+// Mirrors entity_remap.py's async_rewrite_entry_reference(): one location of one config entry.
+export interface EntryReferenceRewriteResult {
+  entry_id: string;
+  domain: string;
+  title: string;
+  location: string;
+  old_entity_id: string;
+  new_entity_id: string;
+  backup: string;
+  reload_scheduled: boolean;
+}
+
 export interface BrokenEntityReference {
   entity_id: string;
-  referenced_by: { kind: string; name: string }[];
+  // "missing": no registry entry and no state; "disabled": a registry entry with disabled_by set.
+  status?: "missing" | "disabled" | null;
+  disabled_by?: string | null;
+  referenced_by: {
+    kind: string;
+    name: string;
+    location?: string;
+    domain?: string;
+    entry_id?: string;
+    active?: boolean;
+  }[];
+}
+
+export interface StorageSourceSummary {
+  domain: string;
+  name: string;
+  readable: boolean;
+  security_relevant: boolean;
+  error: string | null;
+  storage_version: unknown;
+  version_verified: boolean;
+  reference_count: number;
+  // Alarmo areas: enabled sensors and how many of them still resolve.
+  groups: { name: string; active: number; usable: number }[];
+}
+
+export interface EntityReferenceScan {
+  broken: BrokenEntityReference[];
+  sources_not_read?: StorageSourceNotRead[];
+  storage_sources?: StorageSourceSummary[];
+}
+
+// Mirrors entity_remap.py's async_disable_precheck().
+export interface DisablePrecheckEntity {
+  entity_id: string;
+  registry_status: "enabled" | "disabled" | "not_in_registry";
+  disabled_by: string | null;
+  referenced: boolean;
+  reference_count: number;
+  references: {
+    kind: string;
+    name: string;
+    template_only: boolean;
+    locations?: string[];
+    active?: boolean;
+  }[];
+  warning: string | null;
+}
+
+export interface DisablePrecheckResult {
+  entities: DisablePrecheckEntity[];
+  referenced_count: number;
+  sources_not_read: StorageSourceNotRead[];
 }
 
 export interface AccessInfo {
@@ -1759,10 +1858,32 @@ export const applyEntityRemap = (
     backup_acknowledged: backupAcknowledged,
   });
 
+export const fetchEntityReferenceScan = (hass: HomeAssistant) =>
+  ws<EntityReferenceScan>(hass, { type: "ha_soc/entity_remap/broken_references" });
+
 export const fetchBrokenEntityReferences = (hass: HomeAssistant) =>
-  ws<{ broken: BrokenEntityReference[] }>(hass, { type: "ha_soc/entity_remap/broken_references" }).then(
-    (r) => r.broken
-  );
+  fetchEntityReferenceScan(hass).then((r) => r.broken);
+
+// Owner-only server-side, like apply; every key is vol.Required.
+export const rewriteEntryReference = (
+  hass: HomeAssistant,
+  entryId: string,
+  path: (string | number)[],
+  oldEntityId: string,
+  newEntityId: string,
+  backupAcknowledged: boolean
+) =>
+  ws<EntryReferenceRewriteResult>(hass, {
+    type: "ha_soc/entity_remap/rewrite_entry_reference",
+    entry_id: entryId,
+    path: path,
+    old_entity_id: oldEntityId,
+    new_entity_id: newEntityId,
+    backup_acknowledged: backupAcknowledged,
+  });
+
+export const disablePrecheck = (hass: HomeAssistant, entityIds: string[]) =>
+  ws<DisablePrecheckResult>(hass, { type: "ha_soc/entity_remap/disable_precheck", entity_ids: entityIds });
 
 export const fetchSecurityHealth = (hass: HomeAssistant) =>
   ws<SecurityOverview>(hass, { type: "ha_soc/security_health/list" });
