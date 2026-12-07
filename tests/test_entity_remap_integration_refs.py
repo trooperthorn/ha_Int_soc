@@ -723,7 +723,7 @@ async def soc_entry(hass: HomeAssistant) -> MockConfigEntry:
     config_entry = MockConfigEntry(domain=DOMAIN, data={}, title="HA SOC")
     config_entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(config_entry.entry_id)
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     return config_entry
 
 
@@ -761,7 +761,7 @@ async def test_ws_rewrite_is_owner_only_and_audited(
         patch.object(runtime.audit, "async_log") as audit_log,
     ):
         ws_entity_remap_rewrite_entry_reference(hass, connection, msg)
-        await hass.async_block_till_done()
+        await hass.async_block_till_done(wait_background_tasks=True)
     connection.send_result.assert_called_once()
     assert entry.data["lock_entity_id"] == "lock.front_door"
     category = audit_log.call_args.args[0]
@@ -774,7 +774,7 @@ async def test_ws_rewrite_is_owner_only_and_audited(
     # A refusal comes back as a WebSocket error with its code, not an exception.
     refused = _ws_connection(is_owner=True)
     ws_entity_remap_rewrite_entry_reference(hass, refused, msg)
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     refused.send_error.assert_called_once()
     assert refused.send_error.call_args.args[1] == "location_not_found"
 
@@ -791,6 +791,6 @@ async def test_ws_precheck_is_open_to_admins_when_soc_is(
         connection,
         {"id": 1, "type": "ha_soc/entity_remap/disable_precheck", "entity_ids": ["lock.front_entry"]},
     )
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     result = connection.send_result.call_args.args[1]
     assert result["entities"][0]["referenced"] is True
