@@ -22,10 +22,12 @@ import {
   HacsOwnerSummary,
   HacsRefreshResult,
   HacsUpdateResult,
+  HacsEnableResult,
   fetchHacsStatus,
   hacsRefreshAll,
   hacsUpdateAll,
   hacsSetOwners,
+  hacsEnableUpdateEntities,
   subscribeTopic,
   fetchAccessInfo,
   CrashForensicsStatus,
@@ -87,10 +89,14 @@ export class HaSocIntegrationSecurityView extends HaSocCustomizableView {
   @state() private _editSlug: string | null = null;
   @state() private _wdError: string | null = null;
   @state() private _hacs: HacsStatus | null = null;
-  @state() private _hacsBusy: "refresh" | "update" | null = null;
+  @state() private _hacsBusy: "refresh" | "update" | "enable" | null = null;
   @state() private _hacsError: string | null = null;
   @state() private _hacsRefresh: HacsRefreshResult | null = null;
   @state() private _hacsUpdate: HacsUpdateResult | null = null;
+  @state() private _hacsEnable: HacsEnableResult | null = null;
+  // Repository id of a per-row Install or Refresh in flight.
+  @state() private _hacsRowBusy: string | null = null;
+  private _hacsReloadTimer: number | null = null;
   @state() private _hacsSort: SortState | null = null;
   @state() private _hacsCategoryFilter = "all";
   // Selected owners; empty means "no filter, all owners". Seeded from
@@ -134,13 +140,23 @@ export class HaSocIntegrationSecurityView extends HaSocCustomizableView {
     super.disconnectedCallback();
     void this._hacsUnsub?.();
     this._hacsUnsub = null;
+    if (this._hacsReloadTimer !== null) {
+      window.clearTimeout(this._hacsReloadTimer);
+      this._hacsReloadTimer = null;
+    }
+  }
+
+  private get _hacsLabel(): string {
+    return this._hacs?.label ?? "HACS";
   }
 
   private async _loadHacs() {
     try {
       this._hacs = await fetchHacsStatus(this.hass);
       if (!this._hacsOwnersSeeded) {
-        this._hacsOwnerFilter = [...this._hacs.owner_filter];
+        // Owners are compared lowercased on both sides: GitHub owners are
+        // case-insensitive, and a mixed-case chip used to hide every row.
+        this._hacsOwnerFilter = this._hacs.owner_filter.map((o) => o.toLowerCase());
         this._hacsOwnersSeeded = true;
       }
     } catch (err: any) {
@@ -150,9 +166,10 @@ export class HaSocIntegrationSecurityView extends HaSocCustomizableView {
   }
 
   private async _toggleHacsOwner(owner: string) {
-    const next = this._hacsOwnerFilter.includes(owner)
-      ? this._hacsOwnerFilter.filter((o) => o !== owner)
-      : [...this._hacsOwnerFilter, owner];
+    const key = owner.toLowerCase();
+    const next = this._hacsOwnerFilter.includes(key)
+      ? this._hacsOwnerFilter.filter((o) => o !== key)
+      : [...this._hacsOwnerFilter, key];
     this._hacsOwnerFilter = next;
     try {
       this._hacs = await hacsSetOwners(this.hass, next);
@@ -161,13 +178,22 @@ export class HaSocIntegrationSecurityView extends HaSocCustomizableView {
     }
   }
 
+  // The rows on screen, sent as exact repository ids whenever any filter
+  // (owner or category) narrows the list, so the backend acts on what the
+  // user sees and confirmed rather than re-deriving it from owners alone.
+  private _hacsScopeIds(rows: HacsRepositoryRow[]): string[] | undefined {
+    const filtered = this._hacsOwnerFilter.length > 0 || this._hacsCategoryFilter !== "all";
+    return filtered ? rows.map((r) => r.id) : undefined;
+  }
+
   private async _hacsRefreshAll() {
-    const owners = this._hacsOwnerFilter.length ? this._hacsOwnerFilter : undefined;
+    const repositoryIds = this._hacsScopeIds(this._filteredHacs());
+    if (repositoryIds && !repositoryIds.length) return;
     this._hacsBusy = "refresh";
     this._hacsError = null;
     this._hacsRefresh = null;
     try {
-      this._hacsRefresh = await hacsRefreshAll(this.hass, { owners });
+      this._hacsRefresh = await hacsRefreshAll(this.hass, { repositoryIds });
       await this._loadHacs();
     } catch (err: any) {
       this._hacsError = err?.message ?? String(err);
@@ -176,22 +202,79 @@ export class HaSocIntegrationSecurityView extends HaSocCustomizableView {
     }
   }
 
-  private async _hacsUpdateAll() {
-    const owners = this._hacsOwnerFilter.length ? this._hacsOwnerFilter : undefined;
-    const pending = this._filteredHacs().filter((r) => r.pending_update);
-    if (!pending.length) return;
-    const names = pending.map((r) => `${r.full_name} (${r.installed_version ?? "?"} \u2192 ${r.available_version ?? "?"})`);
+  private async _hacsInstall(rows: HacsRepositoryRow[]) {
+    const ready = rows.filter((r) => r.pending_update && !r.blocked_reason);
+    const blocked = rows.filter((r) => r.pending_update && r.blocked_reason);
+    if (!ready.length) return;
+    const names = ready.map((r) => `${r.full_name} (${r.installed_version ?? "?"} \u2192 ${r.available_version ?? "?"})`);
+    const skippedNote = blocked.length
+      ? `\n\nSkipped, update entity not usable: ${blocked.map((r) => r.full_name).join(", ")}`
+      : "";
     const ok = window.confirm(
-      `Install ${pending.length} HACS update(s) now?\n\n${names.join("\n")}\n\nIntegrations take effect after a Home Assistant restart. This is audited.`
+      `Install ${ready.length} ${this._hacsLabel} update(s) now?\n\n${names.join("\n")}${skippedNote}\n\nIntegrations take effect after a Home Assistant restart. This is audited.`
     );
     if (!ok) return;
     this._hacsBusy = "update";
+    this._hacsRowBusy = ready.length === 1 ? ready[0].id : null;
     this._hacsError = null;
     this._hacsUpdate = null;
     try {
-      this._hacsUpdate = await hacsUpdateAll(this.hass, { owners });
+      this._hacsUpdate = await hacsUpdateAll(this.hass, { repositoryIds: ready.map((r) => r.id) });
       await this._loadHacs();
       await this._load();
+    } catch (err: any) {
+      this._hacsError = err?.message ?? String(err);
+    } finally {
+      this._hacsBusy = null;
+      this._hacsRowBusy = null;
+    }
+  }
+
+  private async _hacsUpdateAll() {
+    await this._hacsInstall(this._filteredHacs());
+  }
+
+  private async _hacsRefreshOne(row: HacsRepositoryRow) {
+    this._hacsBusy = "refresh";
+    this._hacsRowBusy = row.id;
+    this._hacsError = null;
+    this._hacsRefresh = null;
+    try {
+      this._hacsRefresh = await hacsRefreshAll(this.hass, { repositoryIds: [row.id] });
+      await this._loadHacs();
+    } catch (err: any) {
+      this._hacsError = err?.message ?? String(err);
+    } finally {
+      this._hacsBusy = null;
+      this._hacsRowBusy = null;
+    }
+  }
+
+  // Clears disabled_by on the disabled update entities, the same registry
+  // write as Settings > Entities > Enable. Core reloads the Marketplace about
+  // 30 seconds later; only then do the entities have a state, so the list is
+  // re-read after that delay.
+  private async _hacsEnableEntities() {
+    const count = this._hacs?.disabled_entities ?? 0;
+    if (!count) return;
+    const ok = window.confirm(
+      `Enable ${count} disabled ${this._hacsLabel} update entit${count === 1 ? "y" : "ies"}?\n\n` +
+        `Without an enabled update entity an install cannot run. Home Assistant reloads the ` +
+        `${this._hacsLabel} about 30 seconds after this change. This is audited.`
+    );
+    if (!ok) return;
+    this._hacsBusy = "enable";
+    this._hacsError = null;
+    this._hacsEnable = null;
+    try {
+      this._hacsEnable = await hacsEnableUpdateEntities(this.hass);
+      const delay = (this._hacsEnable.reload_after_seconds + 5) * 1000;
+      if (this._hacsReloadTimer !== null) window.clearTimeout(this._hacsReloadTimer);
+      this._hacsReloadTimer = window.setTimeout(() => {
+        this._hacsReloadTimer = null;
+        this._loadHacs();
+      }, delay);
+      await this._loadHacs();
     } catch (err: any) {
       this._hacsError = err?.message ?? String(err);
     } finally {
@@ -512,7 +595,7 @@ export class HaSocIntegrationSecurityView extends HaSocCustomizableView {
       </div>
         `,
       },
-      { id: "hacs_updates", title: "HACS Updates", render: () => this._renderHacs() },
+      { id: "hacs_updates", title: `${this._hacsLabel} Updates`, render: () => this._renderHacs() },
       { id: "container_resources", title: "Container Resource Usage", render: () => this._renderContainers() },
       { id: "crash_forensics", title: "Crash Forensics", render: () => this._renderCrashForensics() },
     ];
@@ -587,9 +670,12 @@ export class HaSocIntegrationSecurityView extends HaSocCustomizableView {
   private _renderHacs() {
     const h = this._hacs;
     const filteredHacs = this._filteredHacs();
-    const pending = filteredHacs.filter((r) => r.pending_update);
-    const filterActive = this._hacsOwnerFilter.length > 0;
-    const busy = this._hacsBusy !== null || Boolean(h?.refresh_in_progress);
+    const pending = filteredHacs.filter((r) => r.pending_update && !r.blocked_reason);
+    const filterActive = this._hacsOwnerFilter.length > 0 || this._hacsCategoryFilter !== "all";
+    const busy = this._hacsBusy !== null || Boolean(h?.refresh_in_progress) || Boolean(h?.update_in_progress);
+    const label = this._hacsLabel;
+    const owner = this._isOwner;
+    const ownerTitle = owner ? "" : "Owner only: installs and refreshes run with the owner's rights and are audited.";
     const fmt = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : "never");
     const daysAgo = (iso: string | null) => {
       if (!iso) return "—";
@@ -613,36 +699,69 @@ export class HaSocIntegrationSecurityView extends HaSocCustomizableView {
         const failedPart = h.refresh_failed ? `, ${h.refresh_failed} failed` : "";
         return `Refreshing ${h.refresh_done} / ${h.refresh_total}${failedPart}`;
       }
-      if (this._hacsBusy === "refresh") return "Refreshing…";
+      if (this._hacsBusy === "refresh" && !this._hacsRowBusy) return "Refreshing…";
       return filterActive
         ? `Refresh selected (${filteredHacs.length})`
         : `Refresh all (${h?.repositories.length ?? 0})`;
     };
     return html`
       <div class="card">
-        <h3>HACS Updates</h3>
+        <h3>${label} Updates</h3>
         <p class="muted" style="margin-top:-4px;font-size:12.5px;">
-          HACS re-checks each repository on its own schedule. Refresh forces that check, bounded
-          to a few repositories at a time instead of one at a time; Install runs the same update
-          as clicking each update entity. Both are owner-only and audited, and can be narrowed to
-          one or more GitHub owners below.
+          The ${label} re-checks each repository on its own schedule. Refresh forces that check,
+          bounded to a few repositories at a time; Install runs the same update as clicking each
+          update entity, then confirms the installed version changed. Both are owner-only and
+          audited, and act on the rows shown (owner and category filters apply).
         </p>
         ${this._hacsError ? html`<div class="alert">${this._hacsError}</div>` : nothing}
         ${!h
-          ? html`<p class="muted">Loading HACS state…</p>`
+          ? this._hacsError
+            ? html`<p class="muted">Could not read the ${label} state. <button class="ha-btn" @click=${() => { this._hacsError = null; this._loadHacs(); }}>Retry</button></p>`
+            : html`<p class="muted">Loading ${label} state…</p>`
           : !h.available
-            ? html`<p class="muted">${h.reason ?? "HACS is not available."}</p>`
+            ? html`<p class="muted">${h.reason ?? `${label} is not available.`}</p>`
             : html`
+                ${h.disabled_entities > 0
+                  ? html`<div class="alert">
+                      ${h.disabled_entities} ${label} update entit${h.disabled_entities === 1 ? "y is" : "ies are"} disabled.
+                      A disabled update entity has no state, so its repository cannot be installed from here
+                      or from Settings. ${label === "Marketplace"
+                        ? "The Marketplace migration from HACS kept these entities disabled."
+                        : ""}
+                      <button
+                        class="ha-btn"
+                        style="margin-left:8px;"
+                        ?disabled=${busy || !owner}
+                        title=${ownerTitle}
+                        @click=${() => this._hacsEnableEntities()}
+                      >
+                        ${this._hacsBusy === "enable" ? "Enabling…" : "Enable update entities"}
+                      </button>
+                    </div>`
+                  : nothing}
+                ${this._hacsEnable
+                  ? html`<p class="muted" style="font-size:12px;">
+                      Enabled ${this._hacsEnable.count} update entit${this._hacsEnable.count === 1 ? "y" : "ies"}.
+                      Home Assistant reloads the ${label} in about ${this._hacsEnable.reload_after_seconds} seconds;
+                      this list refreshes after that.
+                    </p>`
+                  : nothing}
+                ${h.update_in_progress
+                  ? html`<p class="muted" style="font-size:12px;">
+                      Installing ${Math.min(h.update_done + 1, h.update_total)} of ${h.update_total}${h.update_current ? html`: <span class="mono">${h.update_current}</span>` : nothing}
+                    </p>`
+                  : nothing}
                 ${owners.length
                   ? html`
                       <div class="toolbar" style="flex-wrap:wrap;gap:6px;margin-bottom:8px;">
                         ${owners.map((o) => {
-                          const active = this._hacsOwnerFilter.includes(o.owner);
+                          const active = this._hacsOwnerFilter.includes(o.owner.toLowerCase());
                           return html`
                             <button
                               class="ha-btn ${active ? "ha-btn-active" : ""}"
                               style="font-size:12px;padding:2px 10px;"
-                              ?disabled=${busy}
+                              ?disabled=${busy || !owner}
+                              title=${owner ? "" : "Owner only: the owner filter is stored server-side."}
                               @click=${() => this._toggleHacsOwner(o.owner)}
                             >
                               ${o.owner} (${o.count}, ${o.pending} pending)
@@ -653,11 +772,11 @@ export class HaSocIntegrationSecurityView extends HaSocCustomizableView {
                     `
                   : nothing}
                 <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
-                  <button class="ha-btn" ?disabled=${busy} @click=${() => this._hacsRefreshAll()}>
+                  <button class="ha-btn" ?disabled=${busy || !owner} title=${ownerTitle} @click=${() => this._hacsRefreshAll()}>
                     ${refreshLabel()}
                   </button>
-                  <button class="ha-btn" ?disabled=${busy || !pending.length} @click=${() => this._hacsUpdateAll()}>
-                    ${this._hacsBusy === "update" ? "Installing…" : `Install ${pending.length} pending`}
+                  <button class="ha-btn" ?disabled=${busy || !owner || !pending.length} title=${ownerTitle} @click=${() => this._hacsUpdateAll()}>
+                    ${this._hacsBusy === "update" && !this._hacsRowBusy ? "Installing…" : `Install ${pending.length} pending`}
                   </button>
                   <span class="muted" style="font-size:12px;">
                     Last refresh ${fmt(h.last_refresh)} · last install ${fmt(h.last_update)}
@@ -677,6 +796,9 @@ export class HaSocIntegrationSecurityView extends HaSocCustomizableView {
                   : nothing}
                 ${this._hacsUpdate?.failed.length
                   ? html`<ul class="muted" style="font-size:12px;">${this._hacsUpdate.failed.map((f) => html`<li>${f.full_name}: ${f.error}</li>`)}</ul>`
+                  : nothing}
+                ${this._hacsUpdate?.skipped.length
+                  ? html`<ul class="muted" style="font-size:12px;">${this._hacsUpdate.skipped.map((f) => html`<li>${f.full_name}: skipped, ${f.reason}</li>`)}</ul>`
                   : nothing}
                 <div class="toolbar">
                   <select
@@ -700,6 +822,7 @@ export class HaSocIntegrationSecurityView extends HaSocCustomizableView {
                         ${sortableTh("Author", "author", hs, onHacs)}
                         ${sortableTh("Released", "updated", hs, onHacs)}
                         <th>State</th>
+                        <th></th>
                       </tr>
                     </thead>
                     <tbody>
@@ -720,6 +843,31 @@ export class HaSocIntegrationSecurityView extends HaSocCustomizableView {
                                 : r.pending_update
                                   ? html`<span class="pill medium"><span class="dot"></span>update pending</span>`
                                   : html`<span class="pill good"><span class="dot"></span>current</span>`}
+                              ${r.blocked_reason
+                                ? html`<div class="muted" style="font-size:11px;" title=${r.entity_id ?? ""}>${r.blocked_reason}</div>`
+                                : nothing}
+                            </td>
+                            <td style="white-space:nowrap;">
+                              <button
+                                class="ha-btn"
+                                style="font-size:12px;padding:2px 8px;"
+                                ?disabled=${busy || !owner}
+                                title=${ownerTitle || "Re-check this repository for a new release now"}
+                                @click=${() => this._hacsRefreshOne(r)}
+                              >
+                                ${this._hacsRowBusy === r.id && this._hacsBusy === "refresh" ? "…" : "Refresh"}
+                              </button>
+                              ${r.pending_update
+                                ? html`<button
+                                    class="ha-btn"
+                                    style="font-size:12px;padding:2px 8px;"
+                                    ?disabled=${busy || !owner || Boolean(r.blocked_reason)}
+                                    title=${r.blocked_reason ? `Cannot install: ${r.blocked_reason}` : ownerTitle}
+                                    @click=${() => this._hacsInstall([r])}
+                                  >
+                                    ${this._hacsRowBusy === r.id && this._hacsBusy === "update" ? "Installing…" : "Install"}
+                                  </button>`
+                                : nothing}
                             </td>
                           </tr>
                         `
