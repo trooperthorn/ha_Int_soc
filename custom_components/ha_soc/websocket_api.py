@@ -70,6 +70,13 @@ from .const import (
     CONF_UNIFI_NETWORK_VERIFY_SSL,
     CONF_UNIFI_NETWORK_WRITE_API_KEY,
     CONF_UNIFI_NETWORK_WRITE_ENABLED,
+    CONF_UNIFI_HISTORY_RETENTION_DAYS,
+    CONF_UNIFI_MONITOR_ENABLED,
+    CONF_UNIFI_MONITOR_INTERVAL,
+    CONF_UNIFI_THREAT_IGNORE_RULES,
+    UNIFI_MONITOR_INTERVAL_MAX,
+    UNIFI_MONITOR_INTERVAL_MIN,
+    UNIFI_THREAT_IGNORE_RULES_MAX,
     CONF_UNIFI_PROTECT_API_KEY,
     CONF_UNIFI_PROTECT_HOST,
     CONF_UNIFI_PROTECT_VERIFY_SSL,
@@ -134,6 +141,24 @@ def _syslog_host(value: Any) -> str | None:
     if not labels or any(not _SYSLOG_DNS_LABEL.fullmatch(label) for label in labels):
         raise vol.Invalid("Syslog host must be an IP address or DNS hostname")
     return host
+
+
+def _unifi_ignore_rule(value: Any) -> dict[str, Any]:
+    """One threat ignore rule: a network, which side it matches, and optionally
+    which severities. Normalized so the stored form is always the same shape."""
+    if not isinstance(value, dict):
+        raise vol.Invalid("An ignore rule must be an object")
+    try:
+        network = ipaddress.ip_network(str(value.get("cidr", "")).strip(), strict=False)
+    except ValueError as err:
+        raise vol.Invalid(f"Not an address or network: {value.get('cidr')!r}") from err
+    match = value.get("match", "either")
+    if match not in ("src", "dst", "either"):
+        raise vol.Invalid("match must be src, dst or either")
+    severities = value.get("severities") or []
+    if not isinstance(severities, list) or any(s not in ("high", "medium", "low", "unknown") for s in severities):
+        raise vol.Invalid("severities must be a list of high, medium, low or unknown")
+    return {"cidr": str(network), "match": match, "severities": sorted(set(severities))}
 
 
 def _detection_thresholds_schema() -> vol.Schema:
@@ -327,6 +352,9 @@ def async_register_websocket_api(hass: HomeAssistant) -> None:
         ws_unifi_ledger_get,
         ws_unifi_ledger_accept,
         ws_unifi_network_references,
+        ws_unifi_history_summary,
+        ws_unifi_history_threats,
+        ws_unifi_history_client,
         ws_dashboards_list,
         ws_dashboards_read,
         ws_dashboards_validate,
@@ -2599,6 +2627,15 @@ async def ws_settings_get(hass: HomeAssistant, connection, msg: dict) -> None:
         vol.Optional(CONF_UNIFI_NETWORK_VERIFY_SSL): bool,
         vol.Optional(CONF_UNIFI_NETWORK_WRITE_ENABLED): bool,
         vol.Optional(CONF_UNIFI_NETWORK_WRITE_API_KEY): str,
+        # Background monitor; see unifi_monitor.py. No credentials.
+        vol.Optional(CONF_UNIFI_MONITOR_ENABLED): bool,
+        vol.Optional(CONF_UNIFI_MONITOR_INTERVAL): vol.All(
+            vol.Coerce(int), vol.Range(min=UNIFI_MONITOR_INTERVAL_MIN, max=UNIFI_MONITOR_INTERVAL_MAX)
+        ),
+        vol.Optional(CONF_UNIFI_HISTORY_RETENTION_DAYS): vol.All(vol.Coerce(int), vol.Range(min=7, max=90)),
+        vol.Optional(CONF_UNIFI_THREAT_IGNORE_RULES): vol.All(
+            [_unifi_ignore_rule], vol.Length(max=UNIFI_THREAT_IGNORE_RULES_MAX)
+        ),
         vol.Optional(CONF_UNIFI_PROTECT_HOST): vol.Any(str, None),
         vol.Optional(CONF_UNIFI_PROTECT_API_KEY): str,
         vol.Optional(CONF_UNIFI_PROTECT_VERIFY_SSL): bool,
@@ -3001,6 +3038,72 @@ async def ws_unifi_network_references(hass: HomeAssistant, connection, msg: dict
         connection.send_error(msg["id"], "invalid_network_id", str(err))
         return
     connection.send_result(msg["id"], result)
+
+
+# --- UniFi history (background monitor) -------------------------------------
+# Owner-only, like network/overview: threat rows and the presence timeline name
+# clients by address and MAC and say where each device was and when.
+
+
+@require_owner
+@websocket_api.websocket_command({vol.Required("type"): "ha_soc/unifi_history/summary"})
+@callback
+def ws_unifi_history_summary(hass: HomeAssistant, connection, msg: dict) -> None:
+    runtime = _runtime(hass)
+    now_ms = int(dt_util.utcnow().timestamp() * 1000)
+    summary = runtime.unifi_history.summary(now_ms)
+    summary["enabled"] = runtime.unifi_monitor.enabled
+    connection.send_result(msg["id"], summary)
+
+
+@require_owner
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "ha_soc/unifi_history/threats",
+        vol.Optional("since_ms"): vol.Coerce(int),
+        vol.Optional("severity"): vol.In(["high", "medium", "low", "unknown"]),
+        vol.Optional("action"): vol.In(["alert", "block", "unknown"]),
+        vol.Optional("address"): vol.All(cv.string, vol.Length(max=64)),
+        vol.Optional("include_ignored", default=True): bool,
+        vol.Optional("limit", default=200): vol.All(vol.Coerce(int), vol.Range(min=1, max=500)),
+    }
+)
+@callback
+def ws_unifi_history_threats(hass: HomeAssistant, connection, msg: dict) -> None:
+    runtime = _runtime(hass)
+    address = (msg.get("address") or "").strip().lower() or None
+    rows = runtime.unifi_history.query_threats(
+        since_ms=msg.get("since_ms"),
+        severity=msg.get("severity"),
+        action=msg.get("action"),
+        address=address,
+        include_ignored=msg["include_ignored"],
+        limit=msg["limit"],
+    )
+    connection.send_result(msg["id"], {"threats": rows})
+
+
+@require_owner
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "ha_soc/unifi_history/client",
+        vol.Required("mac"): vol.All(cv.string, vol.Length(max=17)),
+        vol.Optional("limit", default=200): vol.All(vol.Coerce(int), vol.Range(min=1, max=500)),
+    }
+)
+@callback
+def ws_unifi_history_client(hass: HomeAssistant, connection, msg: dict) -> None:
+    runtime = _runtime(hass)
+    mac = msg["mac"].strip().lower()
+    client = runtime.unifi_history.clients.get(mac)
+    connection.send_result(
+        msg["id"],
+        {
+            "mac": mac,
+            "client": client,
+            "events": runtime.unifi_history.client_timeline(mac, limit=msg["limit"]),
+        },
+    )
 
 
 def _ssh_enabled(hass: HomeAssistant) -> bool:
