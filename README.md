@@ -87,7 +87,12 @@ URL a parser actually needs stays visible.
   across every dashboard, labeled `enforced` or `cosmetic` on every toggle -
   because `lovelace/config` has no permission check at all; visibility
   changes what a user's UI renders, never what their account can fetch.
-- **HACS Updates**: a card on the Integration Security view that forces HACS
+  YAML dashboards, views without a URL path, and the flags of the legacy
+  built-in default are shown read-only with the reason; `require_admin` and
+  `show in sidebar` are written through core's own dashboard command. The
+  table "What can and cannot be changed, and why" in docs/security.md lists
+  every control, and why group policies cannot be changed at all.
+- **HACS / Marketplace Updates**: a card on the Integration Security view that forces HACS
   (the Marketplace on Home Assistant 2026.11 and newer) to re-check every
   downloaded repository now and installs everything
   pending in one confirmed, audited, owner-only action, through the same
@@ -95,6 +100,10 @@ URL a parser actually needs stays visible.
   on its own schedule, which made keeping many custom integrations current a
   manual round of clicks. A Core restart is still needed afterwards, and the
   card says so. HACS that is absent or rate-limited is reported as such.
+  Each install is checked afterwards: a repository whose installed version
+  did not change is reported as failed. Update entities left disabled by the
+  Marketplace's migration from HACS are flagged, skipped with the reason,
+  and can be re-enabled from the card (owner-only, audited).
 - **Integration Security Scanner**: static AST/regex analysis of every
   installed integration's source (core and custom) for security
   anti-patterns (disabled TLS verification, `shell=True` injection risk,

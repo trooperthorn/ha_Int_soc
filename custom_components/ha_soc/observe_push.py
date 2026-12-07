@@ -474,10 +474,10 @@ class SnapshotCollector:
         if "hassio" not in self.hass.config.components:
             return None
         try:
-            from homeassistant.components.hassio.const import DATA_COMPONENT
+            from .supervisor_api import passthrough
 
             raw = await asyncio.wait_for(
-                self.hass.data[DATA_COMPONENT].send_command(
+                passthrough(self.hass).send_command(
                     "/resolution/info",
                     method="get",
                     return_text=False,
