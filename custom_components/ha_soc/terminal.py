@@ -385,9 +385,9 @@ def _missing_app_error(hass: HomeAssistant) -> TerminalError:
 async def _addon_info(hass: HomeAssistant, slug: str) -> dict[str, Any] | None:
     """``GET /addons/{slug}/info``: hostname, state, version, and (for Core) options."""
     try:
-        from homeassistant.components.hassio.const import DATA_COMPONENT
+        from .supervisor_api import passthrough
 
-        hassio = hass.data[DATA_COMPONENT]
+        hassio = passthrough(hass)
         result = await hassio.send_command(f"/addons/{slug}/info", method="get", timeout=10)
     except Exception as err:  # noqa: BLE001 - surfaced as not available, never raised
         _LOGGER.debug("Terminal app info failed: %s", err)

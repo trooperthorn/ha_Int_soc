@@ -435,6 +435,53 @@ def _redact_secrets_deep(value: Any) -> Any:
     return value
 
 
+_PANEL_FIELDS = ("title", "require_admin", "show_in_sidebar", "icon")
+
+
+def _panel_snapshot(hass: HomeAssistant) -> dict[str, dict[str, Any]]:
+    """The audited fields of every registered frontend panel, keyed by url path.
+
+    Reads core's frontend registry (``hass.data["frontend_panels"]``, a dict of
+    ``Panel`` objects with ``sidebar_title``, ``require_admin``,
+    ``show_in_sidebar``, ``sidebar_icon``; same shape on 2026.10 and 2026.12).
+    An unexpected shape yields an empty snapshot, which only makes the next
+    diff report every panel as added.
+    """
+    panels = hass.data.get("frontend_panels")
+    if not isinstance(panels, dict):
+        return {}
+    snapshot: dict[str, dict[str, Any]] = {}
+    for url_path, panel in panels.items():
+        snapshot[str(url_path)] = {
+            "title": getattr(panel, "sidebar_title", None),
+            "require_admin": getattr(panel, "require_admin", None),
+            "show_in_sidebar": getattr(panel, "show_in_sidebar", None),
+            "icon": getattr(panel, "sidebar_icon", None),
+        }
+    return snapshot
+
+
+def _panel_diff(
+    previous: dict[str, dict[str, Any]], current: dict[str, dict[str, Any]]
+) -> dict[str, Any]:
+    """Which panels were added, removed, or changed, and the changed fields."""
+    changed: list[dict[str, Any]] = []
+    for url_path in sorted(set(previous) & set(current)):
+        before, after = previous[url_path], current[url_path]
+        fields = {
+            name: {"from": before.get(name), "to": after.get(name)}
+            for name in _PANEL_FIELDS
+            if before.get(name) != after.get(name)
+        }
+        if fields:
+            changed.append({"url_path": url_path, "fields": fields})
+    return {
+        "added": sorted(set(current) - set(previous)),
+        "removed": sorted(set(previous) - set(current)),
+        "changed": changed,
+    }
+
+
 class _FailedLoginLogHandler(logging.Handler):
     """Turns http.ban's invalid-auth warnings into login_fail audit records.
 
@@ -600,6 +647,7 @@ class AuditLog:
                 EVENT_CORE_CONFIG_UPDATE, self._handle_core_config_updated
             )
         )
+        self._panels = _panel_snapshot(self.hass)
         self._unsubs.append(
             self.hass.bus.async_listen(
                 EVENT_PANELS_UPDATED, self._handle_panels_updated
@@ -983,15 +1031,22 @@ class AuditLog:
 
     @callback
     def _handle_panels_updated(self, event: Event) -> None:
-        # Tripwire only: the payload is empty and core has no per-dashboard CRUD event.
+        # The event payload is empty and core has no per-dashboard CRUD event,
+        # so what changed comes from diffing the frontend panel registry
+        # against the snapshot taken at the previous event. A dashboard's
+        # require_admin / show_in_sidebar / title edit (from Settings >
+        # Dashboards or the Permissions view) lands here as one record.
         user_id, source = self._resolve_actor(event)
         context = event.context
+        current = _panel_snapshot(self.hass)
+        previous = getattr(self, "_panels", None) or {}
+        self._panels = current
         self.async_log(
             "dashboard_panels_change",
             user_id=user_id,
             context_id=context.id,
             context_parent_id=context.parent_id,
-            detail={"actor_source": source},
+            detail={"actor_source": source, **_panel_diff(previous, current)},
         )
 
     def _on_failed_login(self, ip: str) -> None:

@@ -15,8 +15,10 @@ from .store import HaSocData
 
 _LOGGER = logging.getLogger(__name__)
 
-# Candidate attribute names on the lovelace runtime container; first hit wins.
-_DASHBOARDS_COLLECTION_ATTRS = ("dashboards_collection", "collection")
+# Core keeps the legacy default storage dashboard under the None key and, since
+# the default-dashboard migration, the real default as a storage dashboard at
+# this url_path (lovelace/__init__.py ``_async_migrate_default_config``).
+_DEFAULT_URL_PATH = "lovelace"
 
 # The default dashboard's url_path is None, which does not round-trip as a Store key.
 _DEFAULT_DASHBOARD_KEY = "__default__"
@@ -43,18 +45,45 @@ def _visible_user_ids(visible: Any) -> list[str] | None:
 
 
 def _find_view(config: dict[str, Any], view_path: str) -> dict[str, Any] | None:
+    """The view whose ``path`` equals view_path.
+
+    Views without a ``path`` are never matched: a positional index shifts when
+    a view is added or reordered, so a stored policy keyed by index would
+    silently land on a different view. Writes to such a view are refused with
+    ``view_has_no_path`` instead (see ``async_set_view_visibility``).
+    """
     views = config.get("views") or []
     for view in views:
         if isinstance(view, dict) and view.get("path") == view_path:
             return view
-    # A view may omit "path"; fall back to view_path as a positional index.
+    return None
+
+
+def _is_pathless_index(config: dict[str, Any], view_path: str) -> bool:
+    """True when view_path is a positional index that names a view with no path."""
+    views = config.get("views") or []
     try:
         index = int(view_path)
     except (TypeError, ValueError):
-        return None
-    if 0 <= index < len(views) and isinstance(views[index], dict):
-        return views[index]
-    return None
+        return False
+    return (
+        0 <= index < len(views)
+        and isinstance(views[index], dict)
+        and not views[index].get("path")
+    )
+
+
+def _dashboard_meta(lovelace_config: Any) -> dict[str, Any]:
+    """The dashboard's item dict as core holds it on the config object.
+
+    ``LovelaceConfig.config`` is the storage collection item (id, title, icon,
+    require_admin, show_in_sidebar, mode) or the YAML ``dashboards:`` entry,
+    each with ``url_path`` added; it is None for the legacy default storage
+    dashboard. Read from core 2026.10.4 and 2026.12.0
+    (lovelace/dashboard.py ``LovelaceConfig.__init__``).
+    """
+    meta = getattr(lovelace_config, "config", None)
+    return meta if isinstance(meta, dict) else {}
 
 
 class PermissionsMatrix:
@@ -66,8 +95,6 @@ class PermissionsMatrix:
     def __init__(self, hass: HomeAssistant, store: HaSocData) -> None:
         self.hass = hass
         self.store = store
-        # Never cached negative, so lovelace finishing after setup is still found.
-        self._dashboards_collection: Any | None = None
 
     def _get_lovelace_data(self) -> Any | None:
         try:
@@ -110,76 +137,53 @@ class PermissionsMatrix:
             )
         return dashboards
 
-    def _get_dashboards_collection(self) -> Any | None:
-        if self._dashboards_collection is not None:
-            return self._dashboards_collection
-
-        lovelace_data = self._get_lovelace_data()
-        if lovelace_data is None:
-            return None
-
-        for attr in _DASHBOARDS_COLLECTION_ATTRS:
-            collection = getattr(lovelace_data, attr, None)
-            if collection is not None:
-                self._dashboards_collection = collection
-                return collection
-
-        if isinstance(lovelace_data, dict):
-            for attr in _DASHBOARDS_COLLECTION_ATTRS:
-                collection = lovelace_data.get(attr)
-                if collection is not None:
-                    self._dashboards_collection = collection
-                    return collection
-
-        return None
-
-    async def _async_collection_items(self, collection: Any) -> list[Any]:
-        data = getattr(collection, "data", None)
-        if isinstance(data, dict):
-            return list(data.values())
-
-        getter = getattr(collection, "async_items", None)
-        if callable(getter):
-            try:
-                result = getter()
-                if inspect.isawaitable(result):
-                    result = await result
-                if isinstance(result, list):
-                    return result
-            except (AttributeError, TypeError):
-                _LOGGER.debug("collection.async_items() call failed", exc_info=True)
-
-        return []
-
-    @staticmethod
-    def _collection_field(item: Any, name: str) -> Any:
-        if isinstance(item, dict):
-            return item.get(name)
-        return getattr(item, name, None)
-
     async def async_list_dashboards(self) -> list[dict[str, Any]]:
+        """Every dashboard with the metadata the matrix shows and what it may change.
+
+        ``editable_flags``: require_admin / show_in_sidebar can be changed. Only
+        storage dashboards that are items of core's dashboards collection have
+        them; the panel writes them through core's own
+        ``lovelace/dashboards/update`` command, so core validates and records
+        the change, and HA SOC's panel-registry diff audits it.
+        ``editable_views``: per-view ``visible`` can be written. Core refuses
+        every save on a YAML dashboard.
+        ``read_only_reason``: ``yaml`` (nothing editable from the UI) or
+        ``built_in`` (the legacy default dashboard has no collection item, so
+        no flags), else None.
+        """
         dashboards = self._get_dashboards()
         if dashboards is None:
             return []
 
-        items_by_url_path: dict[str | None, Any] = {}
-        collection = self._get_dashboards_collection()
-        if collection is not None:
-            for item in await self._async_collection_items(collection):
-                items_by_url_path[self._collection_field(item, "url_path")] = item
-
         result: list[dict[str, Any]] = []
         for url_path, lovelace_config in dashboards.items():
-            item = items_by_url_path.get(url_path)
+            if url_path is None and _DEFAULT_URL_PATH in dashboards:
+                # Left behind by core's default-dashboard migration: empty, and
+                # no panel points at it any more.
+                continue
+            meta = _dashboard_meta(lovelace_config)
+            mode = getattr(lovelace_config, "mode", None)
+            dashboard_id = meta.get("id") if mode == "storage" else None
+            editable_views = mode == "storage"
+            editable_flags = editable_views and bool(dashboard_id)
+            if mode == "yaml":
+                read_only_reason: str | None = "yaml"
+            elif not editable_flags:
+                read_only_reason = "built_in"
+            else:
+                read_only_reason = None
             result.append(
                 {
-                    "id": self._collection_field(item, "id"),
+                    "id": dashboard_id,
                     "url_path": url_path,
-                    "title": self._collection_field(item, "title"),
-                    "icon": self._collection_field(item, "icon"),
-                    "mode": getattr(lovelace_config, "mode", None),
-                    "require_admin": self._collection_field(item, "require_admin"),
-                    "show_in_sidebar": self._collection_field(item, "show_in_sidebar"),
+                    "title": meta.get("title"),
+                    "icon": meta.get("icon"),
+                    "mode": mode,
+                    "require_admin": meta.get("require_admin"),
+                    "show_in_sidebar": meta.get("show_in_sidebar"),
+                    "editable_flags": editable_flags,
+                    "editable_views": editable_views,
+                    "read_only_reason": read_only_reason,
                 }
             )
         return result
@@ -218,8 +222,21 @@ class PermissionsMatrix:
             return None
 
     async def async_set_view_visibility(
-        self, url_path: str | None, view_path: str, user_ids: list[str]
+        self,
+        url_path: str | None,
+        view_path: str,
+        user_ids: list[str],
+        *,
+        everyone: bool = False,
     ) -> tuple[bool, str | None]:
+        """Write a view's ``visible`` and record the intent per user.
+
+        ``everyone`` writes ``visible: true``. Otherwise the listed users get
+        ``visible: [{user: ...}]``, and an empty list writes ``visible: false``
+        (hidden from everyone). Before 2026.12 an empty list reset the view to
+        visible for everyone, so unchecking the last user did the opposite of
+        what the matrix showed.
+        """
         dashboards = self._get_dashboards()
         if dashboards is None:
             return (False, "lovelace_internals_unavailable")
@@ -227,6 +244,8 @@ class PermissionsMatrix:
         lovelace_config = dashboards.get(url_path)
         if lovelace_config is None:
             return (False, "dashboard_not_found")
+        if getattr(lovelace_config, "mode", None) == "yaml":
+            return (False, "yaml_dashboard_read_only")
 
         try:
             config = await lovelace_config.async_load(False)
@@ -255,12 +274,16 @@ class PermissionsMatrix:
             return (False, "lovelace_internals_unavailable")
 
         if view is None:
+            if _is_pathless_index(config, view_path):
+                return (False, "view_has_no_path")
             return (False, "view_not_found")
 
         previous_user_ids = _visible_user_ids(view.get("visible")) or []
 
-        # Empty user_ids resets to visible-for-everyone; an empty list would mean visible to no one.
-        view["visible"] = [{"user": uid} for uid in user_ids] if user_ids else True
+        if everyone:
+            view["visible"] = True
+        else:
+            view["visible"] = [{"user": uid} for uid in user_ids] if user_ids else False
 
         try:
             await lovelace_config.async_save(config)
@@ -281,10 +304,14 @@ class PermissionsMatrix:
             )
             return (False, "lovelace_internals_unavailable")
 
-        # A visible-to-all reset also flips formerly restricted users back to True.
-        expected_policy: dict[str, bool] = {uid: True for uid in user_ids}
-        for uid in previous_user_ids:
-            expected_policy.setdefault(uid, not user_ids)
+        # Users dropped from the list are now expected hidden; "everyone"
+        # flips formerly listed users back to visible.
+        if everyone:
+            expected_policy: dict[str, bool] = {uid: True for uid in previous_user_ids}
+        else:
+            expected_policy = {uid: True for uid in user_ids}
+            for uid in previous_user_ids:
+                expected_policy.setdefault(uid, False)
 
         storage_key = _to_storage_key(url_path)
         for uid, expected_visible in expected_policy.items():
@@ -294,47 +321,6 @@ class PermissionsMatrix:
             self.store.async_set_user_dashboard_policy(
                 uid, storage_key, {**policy, "views": views_policy}
             )
-
-        return (True, None)
-
-    async def async_set_dashboard_flags(
-        self,
-        dashboard_id: str,
-        *,
-        require_admin: bool | None = None,
-        show_in_sidebar: bool | None = None,
-    ) -> tuple[bool, str | None]:
-        collection = self._get_dashboards_collection()
-        if collection is None:
-            _LOGGER.warning(
-                "No dashboards storage collection reachable on this HA version; "
-                "change require_admin/show_in_sidebar manually in "
-                "Settings > Dashboards instead"
-            )
-            return (False, "dashboards_collection_unavailable")
-
-        changes: dict[str, Any] = {}
-        if require_admin is not None:
-            changes["require_admin"] = require_admin
-        if show_in_sidebar is not None:
-            changes["show_in_sidebar"] = show_in_sidebar
-
-        if not changes:
-            return (True, None)
-
-        try:
-            await collection.async_update_item(dashboard_id, changes)
-        except (AttributeError, TypeError):
-            _LOGGER.warning(
-                "Dashboards collection does not support async_update_item as expected",
-                exc_info=True,
-            )
-            return (False, "dashboards_collection_unavailable")
-        except (HomeAssistantError, KeyError, ValueError):
-            _LOGGER.warning(
-                "Failed to update dashboard %s flags", dashboard_id, exc_info=True
-            )
-            return (False, "dashboard_update_failed")
 
         return (True, None)
 
