@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 import homeassistant.helpers.issue_registry as ir
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import Unauthorized
@@ -65,7 +65,7 @@ def _connection(owner: bool = True):
 
 
 class _FakeHassio:
-    """Stands in for hass.data[DATA_COMPONENT], same boundary tests/test_logs_container.py fakes."""
+    """Stands in for the Supervisor passthrough client, the boundary tests/test_logs_container.py fakes."""
 
     def __init__(self, responses: dict[str, object]):
         self.responses = responses
@@ -82,11 +82,11 @@ class _FakeHassio:
 
 
 def _install_fake_supervisor(hass: HomeAssistant, responses: dict[str, object]) -> _FakeHassio:
-    from homeassistant.components.hassio.const import DATA_COMPONENT
+    from homeassistant.components.hassio.handler import KEY_SUPERVISOR_PASSTHROUGH_CLIENT
 
     hass.config.components.add("hassio")
     fake = _FakeHassio(responses)
-    hass.data[DATA_COMPONENT] = fake
+    hass.data[KEY_SUPERVISOR_PASSTHROUGH_CLIENT] = fake
     return fake
 
 

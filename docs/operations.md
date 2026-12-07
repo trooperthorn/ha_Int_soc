@@ -296,7 +296,7 @@ Run `scripts/ha_soc_verify_supervisor.sh` from the Terminal & SSH or Advanced SS
 
 ## CI and release
 
-- requirements-test.txt pins the harness, which brings Home Assistant core 2026.2.3; the home-assistant-frontend pin must match the version in that core's `package_constraints.txt`, so bump both in the same change (work plan section 7). The live Core is 2026.8.3; D-16 suggests bumping the harness pin next sprint.
+- requirements-test.txt pins the harness, `pytest-homeassistant` 2026.12.0, which core publishes from its own `packages/pytest-homeassistant` with the version number of the core release and which pins `homeassistant` to that release; requirements-core.txt names the same core. The home-assistant-frontend and aiohasupervisor pins must equal the lines in that core's `package_constraints.txt`, so all of them move in one change; Dependabot groups `homeassistant`, `pytest-homeassistant` and `home-assistant-frontend` for that reason. test.yml fails unless the installed `homeassistant` and `pytest-homeassistant` are 2026.12.0 and Python is 3.14.2 or later, the floor core 2026.12 requires. Never install the community `pytest-homeassistant-custom-component` next to it: it stopped at core 2026.10.4 and supplies overlapping fixtures. pytest.ini carries the settings the harness README asks for, including `-p no:respx`. The suite runs on Linux only (the harness imports `fcntl`); on Windows use a Python 3.14 virtual environment in WSL.
 - The hacs/action digest in validate.yml is bumped deliberately when the weekly run starts failing on new HACS requirements; the hassfest digest likewise tracks head of master.
 - Bandit runs at `-ll` over `custom_components/ha_soc` with B104 skipped.
 - The compliance evidence artifact is retained 90 days on GitHub; `COMPLIANCE_ADMIN_TOKEN` (optional, fine-grained, read-only, Administration-read) makes the immutable-releases setting observable. The "Reject incomplete collection" step fails the run when the pack is partial or records a control deviation, after the artifact is uploaded.
@@ -310,7 +310,6 @@ Operational claims carried from code comments that were not re-verified in this 
 - const.py:128-129: `DEFAULT_UNIFI_VERIFY_SSL` is "the same default Home Assistant's own official UniFi integration uses".
 - const.py:336-337: "The user asked for '30-60 seconds'" for the firewall test window.
 - const.py:309-310: "the add-on truncates to this same length before sending (head -c in the run script)".
-- .github/workflows/test.yml:37: "The harness pin brings Home Assistant core 2026.2.3"; requirements-test.txt was not inspected by the pass that recorded it.
 - ha_soc_probe/rootfs/etc/services.d/ha_soc_probe/run (pre-edit line 49): the probe secret "was found at 0644" on the first live verification run, a historical observation behind the chmod.
 
 ## View visibility on YAML dashboards
