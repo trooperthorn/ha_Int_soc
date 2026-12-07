@@ -275,6 +275,21 @@ State files under `/data`: `ha_soc_probe_secret` (0600, root-owned); `ha_soc_fw_
 - Bumping the base image: re-resolve with `docker buildx imagetools inspect ghcr.io/home-assistant/base:<tag>` and replace tag and digest together, never the tag alone.
 - Detection `probe_auth_rejected` with reason `no_secret` means an outdated Probe build; update it. Reasons are `not_supervisor`, `no_secret`, `bad_secret`, logged at WARNING at most once per caller per 600 s (`_REJECT_WARN_INTERVAL_SECONDS`).
 
+### Reduced capability test
+
+Supervisor 2026.12 stops granting `NET_RAW`, `MKNOD`, `AUDIT_WRITE` and `SETFCAP` to app containers on new installations unless `privileged` lists them, and no later than 2027.05 on all installations. The source audit found no use of them in the Probe (decisions.md, 2026-12-03); this procedure is the device-side proof and has not been run yet. It needs Supervisor 2026.09.3 or newer and `ha` CLI 5.1.0 or newer.
+
+1. Turn both feature flags on: `ha supervisor options --feature-flag app_drop_net_raw=true --feature-flag app_reduced_capabilities=true`. `ha supervisor info` shows the state of the flags.
+2. Restart the Probe. Capabilities are fixed when a container is created, and a restart recreates it.
+3. Inside the Probe container run `grep CapBnd /proc/self/status`. The developer blog post gives `00000000000405fb` for an app that requests nothing; the Probe adds NET_ADMIN (bit 12), so the expected value is `00000000000415fb`. That figure is computed, not observed.
+4. Still inside the container, `iptables -V` and `ip6tables -V` must both report `nf_tables`. A legacy binary opens a raw socket and would fail here.
+5. Exercise every service: wait for a port-scan report; propose, apply, confirm and let time out a firewall test that has an IPv4 rule, an IPv6 rule, an icmp rule and a rule with logging; enable SNMP and walk the system, interface and IP trees from another host with SNMPv3; request a netscan rescan with a TLS port in the port list; send one datagram to the syslog receiver; then stop the Probe so the finish scripts run their revert.
+6. Read the Probe log for `Operation not permitted` and the host log (`ha host logs`) for AppArmor denials. An error is a starting point: confirm which capability the failing operation needs before adding anything to `privileged`.
+7. Check for file capabilities with `getcap -r /` and expect no output. `getcap` is not in the image and has to be installed in the running container for this check; the Alpine package that provides it was not confirmed.
+8. To go back, set both flags to `false` and restart the Probe.
+
+If every step passes, the `capability net_raw,` rule in `ha_soc_probe/apparmor.txt` can be removed and the three matching entries in security.md's "Unverified" list closed.
+
 ### Verification script
 
 Run `scripts/ha_soc_verify_supervisor.sh` from the Terminal & SSH or Advanced SSH & Web Terminal add-on: `bash ha_soc_verify_supervisor.sh | tee ha_soc_verify_$(date +%Y%m%d).txt`, then paste the whole output into the review thread and review every `FACT` line against work plan section 6.2. Two levels of detail: the Supervisor API level always works via the `ha` CLI; the container level needs the `docker` CLI and is available only when the SSH add-on runs with Protection Mode disabled, exactly the condition the `addon_unprotected` check flags, so re-enable Protection Mode afterwards. Set `PROBE_NAME` if the add-on is installed under a different name; `jq` is optional. The backup section reports only whether a default backup password and per-agent protection are set, never a value.
