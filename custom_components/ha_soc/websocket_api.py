@@ -2410,7 +2410,9 @@ async def ws_network_overview(hass: HomeAssistant, connection, msg: dict) -> Non
     connection.send_result(msg["id"], overview)
 
 
-@require_soc_access
+# Owner-only for the same reason as network/overview: it carries the firewall
+# policies, the ACL rules and every client's name, address and MAC.
+@require_owner
 @websocket_api.websocket_command({vol.Required("type"): "ha_soc/network_security/overview"})
 @websocket_api.async_response
 async def ws_network_security_overview(hass: HomeAssistant, connection, msg: dict) -> None:
@@ -2976,7 +2978,9 @@ async def ws_unifi_ledger_accept(hass: HomeAssistant, connection, msg: dict) -> 
     connection.send_result(msg["id"], {"baseline": baseline})
 
 
-@require_soc_access
+# Owner-only: which policies, ACL rules and SSIDs use a network is part of the
+# firewall map unifi_ledger/get keeps from non-owners.
+@require_owner
 @websocket_api.websocket_command(
     {
         vol.Required("type"): "ha_soc/unifi/network_references",

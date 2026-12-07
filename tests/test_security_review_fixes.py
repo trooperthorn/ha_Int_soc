@@ -48,8 +48,10 @@ from custom_components.ha_soc.technitium import async_technitium_overview
 from custom_components.ha_soc.websocket_api import (
     ws_misconfig_set_status,
     ws_network_overview,
+    ws_network_security_overview,
     ws_scanner_set_status,
     ws_unifi_ledger_get,
+    ws_unifi_network_references,
     ws_vulns_set_status,
 )
 
@@ -92,6 +94,7 @@ async def entry(hass: HomeAssistant) -> MockConfigEntry:
     [
         (ws_network_overview, "ha_soc/network/overview"),
         (ws_unifi_ledger_get, "ha_soc/unifi_ledger/get"),
+        (ws_network_security_overview, "ha_soc/network_security/overview"),
     ],
 )
 async def test_network_map_reads_are_owner_only_even_for_admins(
@@ -100,6 +103,18 @@ async def test_network_map_reads_are_owner_only_even_for_admins(
     entry.runtime_data.store.async_update_settings(access_level=ACCESS_LEVEL_OWNER_AND_ADMINS)
     with pytest.raises(Unauthorized):
         handler(hass, _ws_connection(is_owner=False, user_id="admin1"), {"id": 1, "type": msg_type})
+
+
+async def test_network_references_is_owner_only_even_for_admins(
+    hass: HomeAssistant, entry: MockConfigEntry
+) -> None:
+    entry.runtime_data.store.async_update_settings(access_level=ACCESS_LEVEL_OWNER_AND_ADMINS)
+    with pytest.raises(Unauthorized):
+        ws_unifi_network_references(
+            hass,
+            _ws_connection(is_owner=False, user_id="admin1"),
+            {"id": 1, "type": "ha_soc/unifi/network_references", "network_id": "n1"},
+        )
 
 
 # --- YAML alias expansion in the dashboard validator ------------------------

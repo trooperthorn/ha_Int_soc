@@ -2686,7 +2686,7 @@ const he=e=>(t,s)=>{void 0!==s?s.addInitializer(()=>{customElements.define(e,t)}
       >
         ${i} ${t.domain}${t.failing?" failing":""}
       </span>
-    `}_filter(e,t){const s=t.trim().toLowerCase();return s?e.filter(e=>[e.name,e.ipv4,e.ipv6,e.mac,e.ssid,e.integration_match?.domain].filter(Boolean).some(e=>String(e).toLowerCase().includes(s))):e}_paginate(e,t,s){return"all"===s?e:e.slice(t*s,t*s+s)}render(){if(this._loading)return V`<div class="empty">Loading network…</div>`;if(this._error)return V`<div class="alert">Could not load the Network overview: ${this._error}</div>`;const e=this._overview;if(!e)return V`<div class="empty">No network data.</div>`;if(!e.configured)return V`
+    `}_filter(e,t){const s=t.trim().toLowerCase();return s?e.filter(e=>[e.name,e.ipv4,e.ipv6,e.mac,e.ssid,e.integration_match?.domain].filter(Boolean).some(e=>String(e).toLowerCase().includes(s))):e}_paginate(e,t,s){return"all"===s?e:e.slice(t*s,t*s+s)}_renderDataLimits(e){const t=e.data_limits;if(!t)return j;const s=[];return(t.site_count??1)>1&&s.push(`This console has ${t.site_count} sites; only ${t.site_name??"the first"} is shown.`),t.clients_truncated&&s.push("The client list hit the fetch ceiling and is incomplete."),t.clients_partial_error&&s.push(`Clients: ${t.clients_partial_error}`),t.devices_truncated&&s.push("The device list hit the fetch ceiling and is incomplete."),t.devices_partial_error&&s.push(`Devices: ${t.devices_partial_error}`),t.device_details_skipped&&s.push(`${t.device_details_skipped} device(s) were listed without per-device detail.`),t.ssid_details_skipped&&s.push(`${t.ssid_details_skipped} SSID(s) were listed without per-SSID detail.`),s.length?V`<div class="alert" style="margin-bottom:8px;">${s.map(e=>V`<div>${e}</div>`)}</div>`:j}render(){if(this._loading)return V`<div class="empty">Loading network…</div>`;if(this._error)return V`<div class="alert">Could not load the Network overview: ${this._error}</div>`;const e=this._overview;if(!e)return V`<div class="empty">No network data.</div>`;if(!e.configured)return V`
         <div class="card">
           <h3>UniFi Network not configured</h3>
           <p class="muted" style="font-size:13px;line-height:1.6;">
@@ -2708,7 +2708,7 @@ const he=e=>(t,s)=>{void 0!==s?s.addInitializer(()=>{customElements.define(e,t)}
         </div>
         <button class="ha-btn" @click=${()=>this._load()}>Retry</button>
         ${this._renderProtectCard(e)}
-      `;const t=[{id:"overview",title:"Status & Wireless Overview",hideable:!1,render:()=>V`${this._renderFailingBanner(e)} ${this._renderStats(e)} ${this._renderSsid(e)}`},{id:"clients",title:"Clients",render:()=>this._renderClientsTable(e)},{id:"devices",title:"Network Devices",render:()=>this._renderDevicesTable(e)},{id:"wifi-join",title:"Wi-Fi Join Diagnostics",render:()=>this._renderWifiJoin(e)},{id:"protect",title:"UniFi Protect",render:()=>this._renderProtectCard(e)}];return V`
+      `;const t=[{id:"overview",title:"Status & Wireless Overview",hideable:!1,render:()=>V`${this._renderFailingBanner(e)} ${this._renderDataLimits(e)} ${this._renderStats(e)} ${this._renderSsid(e)}`},{id:"clients",title:"Clients",render:()=>this._renderClientsTable(e)},{id:"devices",title:"Network Devices",render:()=>this._renderDevicesTable(e)},{id:"wifi-join",title:"Wi-Fi Join Diagnostics",render:()=>this._renderWifiJoin(e)},{id:"protect",title:"UniFi Protect",render:()=>this._renderProtectCard(e)}];return V`
       ${this._renderSections(t)}
       <div class="footer">
         <span>Last updated ${new Date(e.generated_at).toLocaleTimeString()}</span>
@@ -3745,7 +3745,7 @@ const he=e=>(t,s)=>{void 0!==s?s.addInitializer(()=>{customElements.define(e,t)}
                 </div>
               `)}`:V`<div class="empty">Nothing stood out — no advisory findings right now.</div>`}
       </div>
-    `}_renderDecisionBadge(e){const t=e.decision?.status;if(!t)return j;return V`<span class="badge-custom" style="margin-left:6px;">${"applied"===t?"applied":"planned"===t?"planned":"ignored"}</span>`}async _onSuggestionDecision(e,t){this._suggestionError=null,this._suggestionBusy=e.id;try{await((e,t,s)=>Se(e,{type:"ha_soc/network_security/suggestion_set",finding_id:t,status:s}))(this.hass,e.id,t),await this._load()}catch(e){this._suggestionError=e instanceof Error?e.message:String(e)}finally{this._suggestionBusy=null}}async _onSuggestionApply(e){if(!e.remediation)return;if(window.confirm(`${e.remediation.label} on the UniFi controller now?\n\nThis is a real configuration change made with the write-scoped key. To undo: ${e.remediation.reversible}`)){this._suggestionError=null,this._suggestionBusy=e.id;try{await(t=this.hass,s=e.id,Se(t,{type:"ha_soc/network_security/suggestion_apply",finding_id:s})),await this._load()}catch(e){this._suggestionError=e instanceof Error?e.message:String(e)}finally{this._suggestionBusy=null}var t,s}}_renderSuggestedChanges(e,t){return e.length?V`
+    `}_renderDecisionBadge(e){const t=e.decision?.status;if(!t)return j;return V`<span class="badge-custom" style="margin-left:6px;">${"applied"===t?"applied":"planned"===t?"planned":"ignored"}</span>`}async _onSuggestionDecision(e,t){this._suggestionError=null,this._suggestionBusy=e.id;try{await((e,t,s)=>Se(e,{type:"ha_soc/network_security/suggestion_set",finding_id:t,status:s}))(this.hass,e.id,t),await this._load()}catch(e){this._suggestionError=e instanceof Error?e.message:String(e)}finally{this._suggestionBusy=null}}async _onSuggestionApply(e){if(!e.remediation)return;if(window.confirm(`${e.remediation.label} on the UniFi controller now?\n\nThis is a real configuration change made with the write-scoped key. HA SOC writes the whole rule back, so an edit made to it in UniFi since this page loaded is overwritten. To undo: ${e.remediation.reversible}`)){this._suggestionError=null,this._suggestionBusy=e.id;try{await(t=this.hass,s=e.id,Se(t,{type:"ha_soc/network_security/suggestion_apply",finding_id:s})),await this._load()}catch(e){this._suggestionError=e instanceof Error?e.message:String(e)}finally{this._suggestionBusy=null}var t,s}}_renderSuggestedChanges(e,t){return e.length?V`
       <p class="muted" style="font-size:12px;margin:0 0 8px;">
         Plan marks a change you intend to make by hand; Ignore hides it from the Suggestions card until
         you clear it. ${t?"Apply performs the named change on the controller with the write-scoped key and reads it back.":"Apply becomes available when suggestion write-back is enabled in Settings with a write-scoped key."}
@@ -7748,15 +7748,17 @@ function(e){return(t,s,i)=>((e,t,s)=>(s.configurable=!0,s.enumerable=!0,Reflect.
           .hass=${this.hass}
           .customizeMode=${e}
         ></ha-soc-network-devices-view>`:V`<div class="denied"><div class="icon">🔒</div><h2>Owner only</h2>
-            <p>The network device inventory is available to the account owner only.</p></div>`;case"network":return V`<ha-soc-network-view
+            <p>The network device inventory is available to the account owner only.</p></div>`;case"network":return this._access?.is_owner?V`<ha-soc-network-view
           .hass=${this.hass}
           .customizeMode=${e}
           .initialClientFilter=${this._pendingNetworkFilter}
           @client-filter-consumed=${()=>this._pendingNetworkFilter=null}
-        ></ha-soc-network-view>`;case"network_security":return V`<ha-soc-network-security-view
+        ></ha-soc-network-view>`:V`<div class="denied"><div class="icon">🔒</div><h2>Owner only</h2>
+            <p>The UniFi network overview lists every client and device, so it is available to the account owner only.</p></div>`;case"network_security":return this._access?.is_owner?V`<ha-soc-network-security-view
           .hass=${this.hass}
           .customizeMode=${e}
-        ></ha-soc-network-security-view>`;case"entity_remap":return V`<ha-soc-entity-remap-view .hass=${this.hass} .customizeMode=${e}></ha-soc-entity-remap-view>`;case"entity_map":return V`<ha-soc-entity-map-view .hass=${this.hass}></ha-soc-entity-map-view>`;case"dashboard_files":return V`<ha-soc-dashboard-files-view .hass=${this.hass}></ha-soc-dashboard-files-view>`;case"integration_security":return V`<ha-soc-integration-security-view
+        ></ha-soc-network-security-view>`:V`<div class="denied"><div class="icon">🔒</div><h2>Owner only</h2>
+            <p>Network Security shows the firewall policies, ACL rules and client addresses, so it is available to the account owner only.</p></div>`;case"entity_remap":return V`<ha-soc-entity-remap-view .hass=${this.hass} .customizeMode=${e}></ha-soc-entity-remap-view>`;case"entity_map":return V`<ha-soc-entity-map-view .hass=${this.hass}></ha-soc-entity-map-view>`;case"dashboard_files":return V`<ha-soc-dashboard-files-view .hass=${this.hass}></ha-soc-dashboard-files-view>`;case"integration_security":return V`<ha-soc-integration-security-view
           .hass=${this.hass}
           .customizeMode=${e}
         ></ha-soc-integration-security-view>`;case"terminal":return V`<ha-soc-terminal-view .hass=${this.hass}></ha-soc-terminal-view>`;case"settings":return this._access?.is_owner?V`<ha-soc-settings-view .hass=${this.hass}></ha-soc-settings-view>`:V`<div class="denied"><div class="icon">🔒</div><h2>Owner only</h2>

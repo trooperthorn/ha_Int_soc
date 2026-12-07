@@ -1034,6 +1034,19 @@ export interface WifiJoinReport {
   absent_available: boolean;
 }
 
+// A capped or partial fetch is labelled rather than passed off as the whole site.
+export interface NetworkDataLimits {
+  clients_truncated: boolean;
+  clients_partial_error: string | null;
+  devices_truncated: boolean;
+  devices_partial_error: string | null;
+  device_details_skipped: number;
+  ssid_details_skipped?: number;
+  // Only the first site is read; a count above one means other sites are not shown.
+  site_count?: number | null;
+  site_name?: string | null;
+}
+
 export interface NetworkOverview {
   configured: boolean;
   reachable: boolean;
@@ -1055,6 +1068,8 @@ export interface NetworkOverview {
   failing_endpoint_count: number;
   generated_at: string;
   protect: ProtectStatus;
+  // What the snapshot could not deliver; mirrors unifi.py's data_limits.
+  data_limits?: NetworkDataLimits;
   // Subnet picker for the Firewall Rules builder (Scanner tab); name + CIDR only.
   networks: { name: string; ip_subnet: string | null }[];
 }

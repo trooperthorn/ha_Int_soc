@@ -441,6 +441,29 @@ export class HaSocNetworkView extends HaSocCustomizableView {
     return rows.slice(page * size, page * size + size);
   }
 
+  // One notice for everything the snapshot could not deliver, so a capped table
+  // or a second site is never mistaken for the whole picture.
+  private _renderDataLimits(o: NetworkOverview) {
+    const d = o.data_limits;
+    if (!d) return nothing;
+    const notes: string[] = [];
+    if ((d.site_count ?? 1) > 1) {
+      notes.push(
+        `This console has ${d.site_count} sites; only ${d.site_name ?? "the first"} is shown.`
+      );
+    }
+    if (d.clients_truncated) notes.push("The client list hit the fetch ceiling and is incomplete.");
+    if (d.clients_partial_error) notes.push(`Clients: ${d.clients_partial_error}`);
+    if (d.devices_truncated) notes.push("The device list hit the fetch ceiling and is incomplete.");
+    if (d.devices_partial_error) notes.push(`Devices: ${d.devices_partial_error}`);
+    if (d.device_details_skipped)
+      notes.push(`${d.device_details_skipped} device(s) were listed without per-device detail.`);
+    if (d.ssid_details_skipped)
+      notes.push(`${d.ssid_details_skipped} SSID(s) were listed without per-SSID detail.`);
+    if (!notes.length) return nothing;
+    return html`<div class="alert" style="margin-bottom:8px;">${notes.map((n) => html`<div>${n}</div>`)}</div>`;
+  }
+
   render() {
     if (this._loading) return html`<div class="empty">Loading network…</div>`;
     if (this._error)
@@ -483,7 +506,8 @@ export class HaSocNetworkView extends HaSocCustomizableView {
         id: "overview",
         title: "Status & Wireless Overview",
         hideable: false,
-        render: () => html`${this._renderFailingBanner(o)} ${this._renderStats(o)} ${this._renderSsid(o)}`,
+        render: () =>
+          html`${this._renderFailingBanner(o)} ${this._renderDataLimits(o)} ${this._renderStats(o)} ${this._renderSsid(o)}`,
       },
       { id: "clients", title: "Clients", render: () => this._renderClientsTable(o) },
       { id: "devices", title: "Network Devices", render: () => this._renderDevicesTable(o) },

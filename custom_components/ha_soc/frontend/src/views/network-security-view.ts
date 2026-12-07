@@ -1061,6 +1061,7 @@ export class HaSocNetworkSecurityView extends HaSocCustomizableView {
     const ok = window.confirm(
       `${f.remediation.label} on the UniFi controller now?\n\n` +
         `This is a real configuration change made with the write-scoped key. ` +
+        `HA SOC writes the whole rule back, so an edit made to it in UniFi since this page loaded is overwritten. ` +
         `To undo: ${f.remediation.reversible}`
     );
     if (!ok) return;
