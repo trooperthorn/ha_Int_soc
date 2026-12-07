@@ -45,6 +45,7 @@ RULE_TOKEN_MINTING_ANOMALY = "token_minting_anomaly"
 RULE_DISABLED_USER_ACTIVITY = "disabled_user_activity"
 RULE_PROBE_AUTH_REJECTED = "probe_auth_rejected"
 RULE_EXTERNAL_AUDIT_CHAIN_BREAK = "external_audit_chain_break"
+RULE_AUDIT_CAP_EVICTION = "audit_cap_eviction"
 # Network inventory rules read inventory.py's records, not the audit log; see
 # docs/NETWORK-INVENTORY-DESIGN.md.
 RULE_NETWORK_DEVICE_NEW = "network_device_new"
@@ -282,6 +283,7 @@ class DetectionEngine:
             self._rule_disabled_user_activity,
             self._rule_probe_auth_rejected,
             self._rule_external_audit_chain_break,
+            self._rule_audit_cap_eviction,
             self._rule_network_device_new,
             self._rule_network_changes,
         ):
@@ -1085,6 +1087,47 @@ class DetectionEngine:
                         "reason": detail_in.get("reason"),
                         "accepted_before_break": detail_in.get("accepted_before_break"),
                         "head_seq": detail_in.get("head_seq"),
+                    },
+                    now=now,
+                    event_ts=ts,
+                )
+            )
+        return results
+
+    async def _rule_audit_cap_eviction(self, now, users, users_by_id):
+        """The size cap removed audit days still inside retention: HIGH, one per day.
+
+        Chain verification still passes after this, because retention moves
+        the anchor forward; this rule is what makes the loss visible. A burst
+        of records large enough to do it is itself worth looking at.
+        """
+        since = now - timedelta(hours=PROBE_AUTH_REJECTED_LOOKBACK_HOURS)
+        events = await self.audit.async_query(
+            since=since, category="audit_retention_cap_evicted", limit=PROBE_AUTH_REJECTED_QUERY_LIMIT
+        )
+        emitted: set[str] = set()
+        results = []
+        for ev in events:
+            ts = dt_util.parse_datetime(ev["ts"]) if ev.get("ts") else None
+            if ts is None:
+                continue
+            bucket = ts.date().isoformat()
+            if bucket in emitted:
+                continue
+            emitted.add(bucket)
+            detail_in = ev.get("detail") or {}
+            results.append(
+                self._upsert_detection(
+                    rule_id=RULE_AUDIT_CAP_EVICTION,
+                    subject="audit_log",
+                    bucket=bucket,
+                    severity=SEVERITY_HIGH,
+                    title="Audit records removed by the size cap before their retention period ended",
+                    user_id=None,
+                    ip=None,
+                    detail={
+                        key: detail_in.get(key)
+                        for key in ("files", "bytes", "oldest_day", "newest_day", "max_bytes", "retention_days")
                     },
                     now=now,
                     event_ts=ts,

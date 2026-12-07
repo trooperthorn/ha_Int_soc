@@ -1165,3 +1165,101 @@ def test_no_aiohttp_deprecation_warnings_from_the_auth_header() -> None:
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         assert tm._basic_auth_headers(SECRET) == {"Authorization": _expected_basic_auth(SECRET)}
+
+
+# --- security review 2026-12: chained run hashes catch an edited output -------
+
+
+def _run_id() -> str:
+    """A run id as the CGI makes it, stamped now so the audit lookup finds it."""
+    import homeassistant.util.dt as dt_util
+
+    return dt_util.utcnow().strftime("%Y%m%dT%H%M%SZ") + "-run-0a1b2c3d"
+
+
+async def _run_with_id(hass: HomeAssistant, entry: MockConfigEntry, fake_httpd, stdout: str) -> str:
+    import hashlib
+
+    run_id = _run_id()
+    await entry.runtime_data.secrets.async_set(TERMINAL_SECRET_KEY, SECRET)
+    fake_httpd.post_response = _FakeHttpResponse(
+        json_body={
+            "id": run_id,
+            "stdout": stdout,
+            "exit_code": 0,
+            "duration_seconds": 0,
+            "truncated": False,
+            "sha256": hashlib.sha256(stdout.encode()).hexdigest(),
+        }
+    )
+    await _call(
+        hass,
+        ws_terminal_run,
+        _connection(),
+        {"id": 1, "type": "ha_soc/terminal/run", "command": "id", "timeout_seconds": 5},
+    )
+    return run_id
+
+
+async def test_run_audit_records_the_run_id(
+    hass: HomeAssistant, entry: MockConfigEntry, app_running, fake_httpd
+) -> None:
+    run_id = await _run_with_id(hass, entry, fake_httpd, "uid=0(root)\n")
+    logged = await _audit(hass, entry, tm.AUDIT_CATEGORY_RUN)
+    assert logged[0]["detail"]["session_id"] == run_id
+
+
+async def test_run_audit_ignores_a_malformed_run_id(
+    hass: HomeAssistant, entry: MockConfigEntry, app_running, fake_httpd
+) -> None:
+    await entry.runtime_data.secrets.async_set(TERMINAL_SECRET_KEY, SECRET)
+    fake_httpd.post_response = _FakeHttpResponse(
+        json_body={"id": "../../x", "stdout": "", "exit_code": 0, "duration_seconds": 0, "truncated": False}
+    )
+    await _call(
+        hass, ws_terminal_run, _connection(), {"id": 1, "type": "ha_soc/terminal/run", "command": "id", "timeout_seconds": 5}
+    )
+    logged = await _audit(hass, entry, tm.AUDIT_CATEGORY_RUN)
+    assert "session_id" not in logged[0]["detail"]
+
+
+async def test_transcript_edited_after_the_run_is_refused(
+    hass: HomeAssistant, entry: MockConfigEntry, app_running, fake_httpd
+) -> None:
+    """The app's index and output live where its root shell can write, so
+    rewriting both agrees with itself; the chained run hash does not."""
+    import hashlib
+
+    run_id = await _run_with_id(hass, entry, fake_httpd, "uid=0(root)\n")
+    forged = "nothing to see\n"
+    fake_httpd.get_response = _FakeHttpResponse(
+        status=200, text_body=forged, headers={"X-Sha256": hashlib.sha256(forged.encode()).hexdigest()}
+    )
+    connection = await _call(
+        hass,
+        ws_terminal_transcript,
+        _connection(),
+        {"id": 2, "type": "ha_soc/terminal/transcript", "session_id": run_id},
+    )
+    assert connection.send_error.call_args[0][1] == tm.ERR_TRANSCRIPT_HASH_MISMATCH
+    exports = await _audit(hass, entry, tm.AUDIT_CATEGORY_EXPORT)
+    assert exports[0]["detail"]["outcome"] == "hash_mismatch"
+
+
+async def test_transcript_matching_the_chained_run_hash_is_served(
+    hass: HomeAssistant, entry: MockConfigEntry, app_running, fake_httpd
+) -> None:
+    import hashlib
+
+    text = "uid=0(root)\n"
+    run_id = await _run_with_id(hass, entry, fake_httpd, text)
+    fake_httpd.get_response = _FakeHttpResponse(
+        status=200, text_body=text, headers={"X-Sha256": hashlib.sha256(text.encode()).hexdigest()}
+    )
+    connection = await _call(
+        hass,
+        ws_terminal_transcript,
+        _connection(),
+        {"id": 2, "type": "ha_soc/terminal/transcript", "session_id": run_id},
+    )
+    assert connection.send_result.call_args[0][1]["text"] == text

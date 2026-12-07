@@ -10,6 +10,12 @@ repository and one failure does not stop the rest, install goes only to
 pending repositories through the entity, both actions are audited, a missing
 or disabled HACS is reported rather than guessed, and the two writes are
 owner-only.
+
+The Marketplace of core 2026.11+ is faked the same way at its own boundary
+(a ``marketplace`` config entry whose runtime_data is the manager, update
+entities on platform ``marketplace``). Its migration from HACS kept disabled
+update entities disabled, which is the case the skip, verify and enable
+tests cover.
 """
 from __future__ import annotations
 
@@ -28,6 +34,7 @@ from pytest_homeassistant.common import MockConfigEntry
 from custom_components.ha_soc import hacs_updates as hu
 from custom_components.ha_soc.const import DOMAIN
 from custom_components.ha_soc.websocket_api import (
+    ws_hacs_enable_update_entities,
     ws_hacs_refresh_all,
     ws_hacs_set_owners,
     ws_hacs_status,
@@ -108,13 +115,41 @@ def hacs(hass: HomeAssistant):
     return fake
 
 
+def _complete_install(hass: HomeAssistant, entity_ids: list[str]) -> None:
+    """Do what a real install does to the manager: the installed version
+    becomes the available one. hacs_updates reads it back to verify."""
+    registry = er.async_get(hass)
+    manager = hass.data.get("hacs")
+    for config_entry in hass.config_entries.async_entries("marketplace"):
+        manager = getattr(config_entry, "runtime_data", None) or manager
+    repositories = getattr(manager, "repositories", None)
+    repos = getattr(repositories, "list_installed", None) or getattr(repositories, "list_downloaded", [])
+    for entity_id in entity_ids:
+        entity = registry.async_get(entity_id)
+        for repo in repos:
+            if entity is not None and str(repo.data.id) == entity.unique_id:
+                repo.display_installed_version = repo.display_available_version
+
+
+class _InstallCalls(list):
+    """Entity ids the fake install was asked for; ``users`` holds the user id
+    of each call's context."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.users: list[str | None] = []
+
+
 @pytest.fixture
-def install_service(hass: HomeAssistant):
-    """A fake update.install that records the entity ids it was asked for."""
-    calls: list[str] = []
+def install_service(hass: HomeAssistant) -> _InstallCalls:
+    """A fake update.install that records the entity ids and the user it ran as."""
+    calls = _InstallCalls()
 
     async def _install(call: ServiceCall) -> None:
-        calls.extend(call.data["entity_id"] if isinstance(call.data["entity_id"], list) else [call.data["entity_id"]])
+        ids = call.data["entity_id"] if isinstance(call.data["entity_id"], list) else [call.data["entity_id"]]
+        calls.extend(ids)
+        calls.users.append(call.context.user_id)
+        _complete_install(hass, ids)
 
     hass.services.async_register("update", "install", _install)
     return calls
@@ -206,6 +241,7 @@ async def test_update_installs_only_pending_through_the_entity(
     assert [i["full_name"] for i in result["installed"]] == ["someone/broken", "trooperthorn/ha_int_elkm1"]
     assert result["installed"][1] == {
         "full_name": "trooperthorn/ha_int_elkm1",
+        "category": "integration",
         "from": "2026.09.05.1",
         "to": "2026.09.06.1",
         "entity_id": "update.hacs_101",
@@ -233,6 +269,7 @@ async def test_a_failing_install_is_reported_per_repository(
     async def _install(call: ServiceCall) -> None:
         if call.data["entity_id"] == "update.hacs_103":
             raise RuntimeError("download failed")
+        _complete_install(hass, [call.data["entity_id"]])
 
     hass.services.async_register("update", "install", _install)
     connection = await _call(hass, ws_hacs_update_all, _connection(), {"id": 1, "type": "ha_soc/hacs/update_all"})
@@ -452,3 +489,164 @@ async def test_semaphore_caps_in_flight_refreshes(hass: HomeAssistant, entry: Mo
     hass.data["hacs"] = fake
     await hu.async_hacs_refresh_all(hass, entry.runtime_data.store, entry.runtime_data.audit, user_id="owner1")
     assert peak <= hu.CONCURRENCY
+
+
+# --- Marketplace (core 2026.11+) ---------------------------------------------
+
+
+def _marketplace(hass: HomeAssistant, repos: list[Any], *, disabled: set[int] = frozenset(), unavailable: set[int] = frozenset()):
+    """A Marketplace manager in a marketplace config entry, with its update
+    entities. Repositories in ``disabled`` get a registry entry disabled by
+    the user and no state, as the HACS migration left them."""
+    manager = SimpleNamespace(
+        system=SimpleNamespace(disabled=False, disabled_reason=None),
+        repositories=SimpleNamespace(list_installed=repos, is_default=lambda _id: True),
+        data=SimpleNamespace(async_write=AsyncMock()),
+        coordinators={},
+    )
+    config_entry = MockConfigEntry(domain="marketplace")
+    config_entry.add_to_hass(hass)
+    config_entry.runtime_data = manager
+    hass.config.components.add("marketplace")
+    registry = er.async_get(hass)
+    for repo in repos:
+        repo_id = repo.data.id
+        entity_id = registry.async_get_or_create(
+            "update",
+            "marketplace",
+            str(repo_id),
+            disabled_by=er.RegistryEntryDisabler.USER if repo_id in disabled else None,
+        ).entity_id
+        if repo_id in disabled:
+            continue
+        hass.states.async_set(
+            entity_id,
+            "unavailable" if repo_id in unavailable else ("on" if repo.pending_update else "off"),
+        )
+    return manager
+
+
+async def test_marketplace_disabled_and_unavailable_entities_are_skipped(
+    hass: HomeAssistant, entry: MockConfigEntry, install_service
+) -> None:
+    """A disabled update entity is a silent no-op in core; it must show up
+    as skipped with its reason, never as installed."""
+    _marketplace(
+        hass,
+        [
+            _repo(301, "trooperthorn/ha_int_bond", "2026.12.01.1", "2026.12.05.1"),
+            _repo(302, "trooperthorn/dashboard_editor", "1.0.0", "1.1.0"),
+            _repo(303, "thomasloven/browser_mod", "2.4.0", "2.5.0"),
+        ],
+        disabled={301},
+        unavailable={302},
+    )
+
+    status = await hu.async_hacs_status(hass, entry.runtime_data.store)
+    assert status["label"] == "Marketplace"
+    assert status["disabled_entities"] == 1
+    rows = {r["full_name"]: r for r in status["repositories"]}
+    assert rows["trooperthorn/ha_int_bond"]["entity_disabled"] is True
+    assert rows["trooperthorn/ha_int_bond"]["blocked_reason"] == hu.BLOCKED_DISABLED
+    assert rows["trooperthorn/dashboard_editor"]["blocked_reason"] == hu.BLOCKED_UNAVAILABLE
+    assert rows["thomasloven/browser_mod"]["blocked_reason"] is None
+
+    connection = await _call(hass, ws_hacs_update_all, _connection(), {"id": 1, "type": "ha_soc/hacs/update_all"})
+    result = connection.send_result.call_args[0][1]
+    assert install_service == ["update.marketplace_303"]
+    assert [i["full_name"] for i in result["installed"]] == ["thomasloven/browser_mod"]
+    assert sorted((s["full_name"], s["reason"]) for s in result["skipped"]) == [
+        ("trooperthorn/dashboard_editor", hu.BLOCKED_UNAVAILABLE),
+        ("trooperthorn/ha_int_bond", hu.BLOCKED_DISABLED),
+    ]
+
+
+async def test_install_runs_as_the_requesting_user(
+    hass: HomeAssistant, entry: MockConfigEntry, install_service
+) -> None:
+    """The Marketplace checks the calling user's warning acceptance, and the
+    logbook names the user, so the service call carries their context."""
+    _marketplace(hass, [_repo(311, "trooperthorn/ha_int_bond", "1.0", "1.1")])
+
+    await _call(hass, ws_hacs_update_all, _connection(), {"id": 1, "type": "ha_soc/hacs/update_all"})
+
+    assert install_service == ["update.marketplace_311"]
+    assert install_service.users == ["owner1"]
+
+
+async def test_install_that_leaves_the_version_unchanged_is_a_failure(
+    hass: HomeAssistant, entry: MockConfigEntry
+) -> None:
+    _marketplace(hass, [_repo(321, "trooperthorn/ha_int_bond", "1.0", "1.1")])
+
+    async def _install_noop(call: ServiceCall) -> None:
+        return None
+
+    hass.services.async_register("update", "install", _install_noop)
+
+    connection = await _call(hass, ws_hacs_update_all, _connection(), {"id": 1, "type": "ha_soc/hacs/update_all"})
+    result = connection.send_result.call_args[0][1]
+    assert result["installed"] == []
+    assert result["failed"] == [{"full_name": "trooperthorn/ha_int_bond", "error": hu.NOT_INSTALLED_ERROR}]
+    assert result["restart_needed"] is False
+
+
+async def test_a_second_update_run_is_refused_while_one_runs(
+    hass: HomeAssistant, entry: MockConfigEntry, install_service
+) -> None:
+    _marketplace(hass, [_repo(331, "trooperthorn/ha_int_bond", "1.0", "1.1")])
+    store = entry.runtime_data.store
+    store.data["hacs_updates"] = {
+        **(store.data.get("hacs_updates") or {}),
+        "update_in_progress": True,
+        "update_started_at": dt_util.utcnow().isoformat(),
+    }
+
+    connection = await _call(hass, ws_hacs_update_all, _connection(), {"id": 1, "type": "ha_soc/hacs/update_all"})
+
+    assert connection.send_error.call_args[0][1] == "hacs_busy"
+    assert install_service == []
+
+
+async def test_enable_update_entities_clears_disabled_by_and_is_audited(
+    hass: HomeAssistant, entry: MockConfigEntry
+) -> None:
+    _marketplace(
+        hass,
+        [
+            _repo(341, "trooperthorn/ha_int_bond", "1.0", "1.1"),
+            _repo(342, "trooperthorn/ha_int_davis", "1.0", "1.0"),
+        ],
+        disabled={341, 342},
+    )
+
+    connection = await _call(
+        hass, ws_hacs_enable_update_entities, _connection(), {"id": 1, "type": "ha_soc/hacs/enable_update_entities"}
+    )
+
+    result = connection.send_result.call_args[0][1]
+    assert sorted(result["enabled"]) == ["update.marketplace_341", "update.marketplace_342"]
+    assert result["reload_after_seconds"] == 30
+    registry = er.async_get(hass)
+    assert registry.async_get("update.marketplace_341").disabled_by is None
+    records = await entry.runtime_data.audit.async_query(category=hu.AUDIT_CATEGORY_ENABLE_ENTITIES, limit=5)
+    assert records and records[0]["user_id"] == "owner1"
+
+
+async def test_enable_update_entities_is_owner_only(
+    hass: HomeAssistant, entry: MockConfigEntry
+) -> None:
+    _marketplace(hass, [_repo(351, "trooperthorn/ha_int_bond", "1.0", "1.1")], disabled={351})
+    admin = _connection(is_owner=False)
+
+    with pytest.raises(Unauthorized):
+        ws_hacs_enable_update_entities(hass, admin, {"id": 1, "type": "ha_soc/hacs/enable_update_entities"})
+
+    assert er.async_get(hass).async_get("update.marketplace_351").disabled_by is not None
+
+
+async def test_row_reads_marketplace_iso_release_date(hass: HomeAssistant) -> None:
+    """The Marketplace stores pushed_at as an ISO string, not an epoch."""
+    repo = _repo(361, "trooperthorn/x", "1.0", "1.0", last_updated="2026-12-01T10:00:00Z")
+    row = hu._row(hass, repo)
+    assert row["last_updated"] == "2026-12-01T10:00:00+00:00"

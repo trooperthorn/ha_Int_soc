@@ -32,8 +32,8 @@ from custom_components.ha_soc.websocket_api import (
     ws_detections_set_status,
     ws_logs_container,
     ws_logs_fault,
-    ws_permissions_dashboard_flags_set,
     ws_permissions_sidebar_push,
+    ws_permissions_view_visibility_set,
     ws_users_detail,
 )
 
@@ -99,25 +99,30 @@ async def test_audit_covers_soc_own_actions(
         "new_status": "ack",
     }
 
-    # ha_soc/permissions/dashboard_flags/set -> lovelace_change with the
-    # flags actually sent.
-    runtime.permissions.async_set_dashboard_flags = AsyncMock(return_value=(True, None))
-    ws_permissions_dashboard_flags_set(
+    # ha_soc/permissions/view_visibility/set -> lovelace_change with the
+    # target view, the users, and whether it was opened to everyone.
+    runtime.permissions.async_set_view_visibility = AsyncMock(return_value=(True, None))
+    ws_permissions_view_visibility_set(
         hass,
         connection,
         {
             "id": 2,
-            "type": "ha_soc/permissions/dashboard_flags/set",
-            "dashboard_id": "db1",
-            "require_admin": True,
+            "type": "ha_soc/permissions/view_visibility/set",
+            "url_path": "dashboard-ops",
+            "view_path": "lights",
+            "user_ids": [],
+            "everyone": False,
         },
     )
     await hass.async_block_till_done()
-    records = _records(runtime, "lovelace_change", action="dashboard_flags_set")
+    runtime.permissions.async_set_view_visibility.assert_awaited_once_with(
+        "dashboard-ops", "lights", [], everyone=False
+    )
+    records = _records(runtime, "lovelace_change", view_path="lights")
     assert len(records) == 1
     assert records[0]["user_id"] == "owner1"
-    assert records[0]["detail"]["dashboard_id"] == "db1"
-    assert records[0]["detail"]["flags"] == {"require_admin": True}
+    assert records[0]["detail"]["user_ids"] == []
+    assert records[0]["detail"]["everyone"] is False
 
     # ha_soc/permissions/sidebar/push -> lovelace_change with the hidden
     # paths and the target user.

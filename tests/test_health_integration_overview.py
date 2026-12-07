@@ -130,3 +130,46 @@ async def test_integration_overview_excludes_healthy_entries(hass: HomeAssistant
     }
 
     assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_start_prunes_rows_of_removed_entries(hass: HomeAssistant) -> None:
+    """A row whose entry no longer exists (removed while HA SOC was down, or
+    HA SOC's own previous entry) is dropped at start, not kept forever."""
+    from custom_components.ha_soc.store import HaSocData
+
+    store = HaSocData(hass)
+    await store.async_load()
+    live = MockConfigEntry(domain="esphome", title="esp", data={})
+    live.add_to_hass(hass)
+    store.data["integration_health"]["gone_entry"] = _record(
+        entry_id="gone_entry", domain=DOMAIN, state=ConfigEntryState.NOT_LOADED.value
+    )
+    health = IntegrationHealth(hass, store)
+
+    await health.async_start()
+    try:
+        assert set(store.data["integration_health"]) == {live.entry_id}
+    finally:
+        await health.async_stop()
+
+
+async def test_ignored_discoveries_get_no_row(hass: HomeAssistant) -> None:
+    """An ignored discovery is a not_loaded config entry by design; it is
+    neither listed at start nor added when it changes."""
+    from homeassistant.config_entries import SOURCE_IGNORE, ConfigEntryChange
+
+    from custom_components.ha_soc.store import HaSocData
+
+    store = HaSocData(hass)
+    await store.async_load()
+    ignored = MockConfigEntry(domain="cast", title="Kitchen speaker", data={}, source=SOURCE_IGNORE)
+    ignored.add_to_hass(hass)
+    health = IntegrationHealth(hass, store)
+
+    await health.async_start()
+    try:
+        assert ignored.entry_id not in store.data["integration_health"]
+        await health._on_entry_changed(ConfigEntryChange.UPDATED, ignored)
+        assert ignored.entry_id not in store.data["integration_health"]
+    finally:
+        await health.async_stop()

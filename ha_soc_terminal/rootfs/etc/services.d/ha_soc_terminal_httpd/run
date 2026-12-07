@@ -39,6 +39,13 @@ export HA_SOC_TERM_SESSIONS_DIR="${SESSIONS_DIR}"
 
 bashio::log.info "HA SOC Terminal run/transcript listener starting on :7682."
 
+# busybox httpd hands its own environment to every CGI it starts, and the
+# run CGI executes the caller's command with bash. with-contenv loaded the
+# Supervisor token above; drop it here, as the ttyd and SFTP services do, so
+# no one-shot command, its output file or its stdout can carry it. The `ha`
+# wrapper still reaches the CLI through with-contenv for its own process.
+unset SUPERVISOR_TOKEN
+
 # -f: foreground (s6 supervises it). -c: the auth config above. -h: docroot,
 # whose only content is cgi-bin/run and cgi-bin/transcript.
 exec busybox-extras httpd -f -p 0.0.0.0:7682 -c "${HTTPD_CONF}" -h "${DOCROOT}"

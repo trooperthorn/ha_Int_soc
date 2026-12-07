@@ -87,7 +87,12 @@ URL a parser actually needs stays visible.
   across every dashboard, labeled `enforced` or `cosmetic` on every toggle -
   because `lovelace/config` has no permission check at all; visibility
   changes what a user's UI renders, never what their account can fetch.
-- **HACS Updates**: a card on the Integration Security view that forces HACS
+  YAML dashboards, views without a URL path, and the flags of the legacy
+  built-in default are shown read-only with the reason; `require_admin` and
+  `show in sidebar` are written through core's own dashboard command. The
+  table "What can and cannot be changed, and why" in docs/security.md lists
+  every control, and why group policies cannot be changed at all.
+- **HACS / Marketplace Updates**: a card on the Integration Security view that forces HACS
   (the Marketplace on Home Assistant 2026.11 and newer) to re-check every
   downloaded repository now and installs everything
   pending in one confirmed, audited, owner-only action, through the same
@@ -95,6 +100,10 @@ URL a parser actually needs stays visible.
   on its own schedule, which made keeping many custom integrations current a
   manual round of clicks. A Core restart is still needed afterwards, and the
   card says so. HACS that is absent or rate-limited is reported as such.
+  Each install is checked afterwards: a repository whose installed version
+  did not change is reported as failed. Update entities left disabled by the
+  Marketplace's migration from HACS are flagged, skipped with the reason,
+  and can be re-enabled from the card (owner-only, audited).
 - **Integration Security Scanner**: static AST/regex analysis of every
   installed integration's source (core and custom) for security
   anti-patterns (disabled TLS verification, `shell=True` injection risk,
@@ -286,7 +295,14 @@ URL a parser actually needs stays visible.
   storage dashboards and helpers get JSON snapshots under
   `.storage/ha_soc_remap/` (kept 30 days), and a YAML file containing
   `!secret` or `!include` is refused as "manual edit required" because a
-  rewrite would inline the include destructively. A
+  rewrite would inline the include destructively. References that other
+  integrations keep in their own configuration (a lock manager's lock, a
+  ventilation controller's source sensors, Alarmo's sensor list) are found
+  too and reported with the exact location; Apply never rewrites them, the
+  owner can rewrite a config-entry location one at a time, and Alarmo's are
+  changed in Alarmo. A disabled entity counts as broken, because it has no
+  state, and **Check before disabling** lists what still uses each entity
+  before a (bulk) disable. A
   Spook-inspired proactive sweep also surfaces broken references as a
   dashboard donut and a Repairs issue without anyone needing to search
   for a specific entity first, see below for the full sweep, which now
@@ -457,6 +473,8 @@ custom_components/ha_soc/
 ├── probe.py  - optional HA SOC Probe add-on detection + result ingestion
 ├── peripherals.py  - USB/serial device visibility (Local Peripherals tab)
 ├── entity_remap.py  - find/fix broken entity_id references (Entity ReMap tab)
+├── integration_refs.py  - read-only walkers for references in other integrations'
+│                           config entries and storage (Alarmo) used by Entity ReMap
 ├── dashboard_files.py  - read/overwrite YAML under <config>/dashboards (Dashboard Files tab)
 ├── config_ledger.py  - UniFi configuration baseline + drift (Network Security tab)
 ├── ssh_devices.py  - read-only SSH collection from UniFi devices (Device SSH card)
@@ -830,7 +848,8 @@ included, whatever `access_level` says: no other account can attempt a
 takeover or a change that ends with the platform unreachable. A
 non-owner admin sees a one-line "owner only" note where the card would
 be. The same reasoning (recorded decision D-23) makes
-`entity_remap/apply` and sidebar policy pushes owner-only outright, and
+`entity_remap/apply`, `entity_remap/rewrite_entry_reference` and sidebar
+policy pushes owner-only outright, and
 makes deactivating, deleting, or revoking the sessions of an
 admin-group account owner-only, while admins keep routine management of
 non-admin users.
@@ -1270,8 +1289,36 @@ is that fix, built from scratch against Home Assistant's own APIs:
   filter, switch_as_x, trend, history_stats, statistics, mold_indicator -
   every field name verified against the installed package, not guessed)
   are rewritten directly. Template helpers, and any other config entry
-  that merely *mentions* the entity_id in its stored data, get the same
-  detect-only treatment as templated automation fields.
+  that merely *mentions* the entity_id inside a template in a locator
+  field, get the same detect-only treatment as templated automation fields.
+- **Other integrations' configuration (config entry data and options)**:
+  any value that parses as an entity_id, anywhere in another integration's
+  stored data or options, is reported with its location
+  (`data.lock_entity_id`, `options.outdoor_temp_entities[0]`). This is the
+  class that broke keymaster, ventilation_assistant and Alarmo after a
+  bulk rename and disable: Home Assistant never updates those values, and
+  the integration keeps running against an entity with no state. Nothing
+  under a credential-shaped key (`password`, `api_key`, `access_token`,
+  `pin`, `code` and the like) is read at all, and only entity_id-shaped
+  values are ever returned, so a secret never reaches a result, a log line
+  or a backup. Apply never rewrites these, because another integration's
+  configuration is its own; the owner can rewrite one location at a time
+  (same-domain, enabled replacement only, a JSON record of the old and new
+  value written first, the integration reloaded after).
+- **Integration storage (Alarmo)**: Alarmo keeps its sensors, sensor
+  groups and automation targets in its own storage file, not in a config
+  entry. HA SOC reads exactly those fields of `.storage/alarmo.storage`
+  (never its users or their codes) when Alarmo is configured, and reports
+  each dead reference with its area. These are detect-only: change them in
+  Alarmo's own panel. An area in which no enabled sensor still resolves is
+  named in a HIGH Repairs finding, because nothing there can trigger.
+- **Disabled entities**: a reference to a disabled entity is reported as
+  broken with `status: disabled` and who disabled it, because a disabled
+  entity has no state and whatever reads it sees nothing.
+- **Check before disabling**: paste the entity_ids you plan to disable
+  (or call `ha_soc/entity_remap/disable_precheck` from a script) and each
+  one comes back with everything that still uses it and a one-line
+  warning. Nothing is changed.
 
 Nothing here performs an entity registry rename, Entity ReMap only ever
 touches the *consuming* configuration. If the old entity_id should also be

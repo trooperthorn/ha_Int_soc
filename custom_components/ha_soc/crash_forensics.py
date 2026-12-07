@@ -446,10 +446,10 @@ class CrashForensics:
     # -- Supervisor calls, every one best-effort -------------------------
 
     async def _hassio_get(self, path: str, *, text: bool, lines: int | None = None) -> Any:
-        from homeassistant.components.hassio.const import DATA_COMPONENT
+        from .supervisor_api import passthrough
 
         params = {"lines": str(lines)} if lines else None
-        hassio = self.hass.data[DATA_COMPONENT]
+        hassio = passthrough(self.hass)
         return await asyncio.wait_for(
             hassio.send_command(
                 path, method="get", return_text=text, timeout=SUPERVISOR_TIMEOUT, params=params

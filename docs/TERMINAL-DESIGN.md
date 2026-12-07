@@ -85,7 +85,7 @@ is its sshd hardening (for phase 3) and the history-persistence idea.
 | Idle timeout | bash `TMOUT` from the `idle_timeout_minutes` option | Built in, nothing to add. |
 | Client tools | None: no `openssh`, `mosh`, `nmap`, `ncat`, `tcpdump`, `rsync`, `git`, `python3`, `sudo`, `tmux`; the BusyBox `nc`, `wget`, `telnet`, `tftp`, `nslookup` and ftp applet names are removed; `bind-tools` (`dig`, `nslookup`, `host`, `nsupdate`, `delv`) is uninstalled | "Cannot proxy to another host" holds for what the image ships. `curl` stays because bashio needs it, and `busybox nc` remains reachable by that spelling since the applets live inside the one binary. CI asserts the absent command names on every build. |
 | Privileges | No `host_network`, no `docker_api`, no `privileged`, custom AppArmor, `homeassistant_config:rw` only; `hassio_api` with `hassio_role: manager` since 2026-09-11 for the `ha` CLI | Rating 5 (base 5, custom profile +1, manager -1, no ingress). Manager is the role the Supervisor documents for apps that run CLIs and needs no Protection Mode change; it lets a session start, stop, install and update apps and Core, which is what a terminal owner expects and the tier gate is the control on. The app can reach `/homeassistant`, its own `/data`, and the Supervisor API, and nothing else. |
-| Token | Not in the shell. The start script uses `SUPERVISOR_TOKEN` for the pairing call and then unsets it before starting ttyd, so no session, transcript or history file carries it. The `ha` wrapper re-imports the container environment for the CLI process alone (`with-contenv`). Correction 2026-09-11: phase 1 and 2 claimed the token was "not exported" but never unset it, so every shell inherited it from the s6 environment; found while adding the CLI. | app-ssh's item 3, done properly. |
+| Token | Not in the shell's environment. The start script uses `SUPERVISOR_TOKEN` for the pairing call and then unsets it before starting ttyd, so no session, transcript or history file carries it. The `ha` wrapper re-imports the container environment for the CLI process alone (`with-contenv`). Correction 2026-09-11: phase 1 and 2 claimed the token was "not exported" but never unset it, so every shell inherited it from the s6 environment; found while adding the CLI. Correction 2026-12: the run/transcript listener (busybox httpd) still started with the token in its environment and passed it to every one-shot run command, so `env` printed it into the output and the audit; the listener now unsets it and the run CGI starts the command under `env -u SUPERVISOR_TOKEN`. Residual: the shell runs as root under a profile that can read `/run/**`, and `with-contenv` reads the token from `/run/s6/container_environment`, so a session can still read the file directly. The `ha` CLI already gives a session the same manager rights, so this is exfiltration of a credential the session can use anyway; a child AppArmor profile for the shell that denies that path, with the `ha` wrapper transitioning out of it, is backlog. | app-ssh's item 3, done properly. |
 | Ingress | Off since phase 2 | The panel is the only door. ttyd requires HTTP basic auth with a per-install credential the app generates once (`/data/ha_soc_terminal_secret`, mode 0600) and hands Core through `ha_soc.pair_terminal`; verified in a container that ttyd answers 401 to an anonymous HTTP or WebSocket request with the credential set. |
 | Boot | `boot: manual` | A terminal should not come up with the host. |
 
@@ -135,7 +135,18 @@ Status, close, transcript and export events keep the panel tier. The hash of
 a one-shot run is the SHA-256 of the exact bytes of the output: the app
 returns the output file unmodified together with its own `sha256sum`, Core
 hashes the stdout it received, and the `terminal_run` record stores Core's
-hash with the app's beside it (`app_sha256`, `hash_matches_app`). The hash in
+hash with the app's beside it (`app_sha256`, `hash_matches_app`) and the
+run's id (`session_id`). When a run's output is downloaded later, Core
+compares it with that chained `app_sha256` as well as with the hash in the
+app's index. The index and the output files live in `/data/sessions`, which
+the root shell can write, so the index check alone shows only that the file
+and the index agree; the chained hash is what catches an output edited
+after the run. An interactive session has no Core-side hash (Core relays its
+bytes, but the `script` log is not byte-identical to the relayed stream), so
+its transcript hash is evidence against accidental change, not against the
+session's own user. The run CGI also caps output while writing it, one byte
+past the 256 KiB limit, instead of writing everything and truncating
+afterwards, so a command such as `yes` cannot fill `/data`. The hash in
 a `terminal/export_event` record is computed by the browser and cannot be
 checked by Core, so the record is marked `hash_source: client_asserted`.
 Hashes Core computes itself are marked `hash_source: server`.

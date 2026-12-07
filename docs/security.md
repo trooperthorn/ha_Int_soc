@@ -8,7 +8,7 @@ Trust boundaries, enforced versus cosmetic controls, secret handling, redaction 
 
 Every `ha_soc/*` command is gated by `@require_soc_access` (admin, plus HA SOC's own `access_level` setting), regardless of the panel being registered `require_admin=True`; panel visibility is cosmetic, so the real gate is the websocket layer. A security-posture tool is itself a high-value target, so it defaults to owner-only. The one exception is `ha_soc/access/info` (and `ha_soc/version/get`), which stay on plain `require_admin` so an admin locked out by `access_level` can still ask why, instead of every command silently returning unauthorized.
 
-`ha_soc/hacs/refresh_all` and `ha_soc/hacs/update_all` are `@require_owner`: the first spends GitHub API calls against HACS's rate-limit budget and the second installs code into this process. `ha_soc/hacs/status` is a read at the panel tier. Both writes are audited with their outcome lists.
+`ha_soc/hacs/refresh_all`, `ha_soc/hacs/update_all` and `ha_soc/hacs/enable_update_entities` are `@require_owner`: the first spends GitHub API calls against the rate-limit budget, the second installs code into this process, and the third is what lets an install run at all. `ha_soc/hacs/set_owners` is owner-only and audited as `hacs_set_owners`. `ha_soc/hacs/status` is a read at the panel tier. Both writes are audited with their outcome lists.
 
 Above that baseline sit two owner-only tiers. `@require_owner` refuses a non-owner admin even under `owner_and_admins` (D-4, D-5, D-23):
 
@@ -17,7 +17,8 @@ Above that baseline sit two owner-only tiers. `@require_owner` refuses a non-own
 | `settings/get`, `settings/set`, `detections/thresholds_reset` | They hold the security-sensitive controls, including the access level and API credentials; the reset rewrites the same stored setting. | Enforced, verified by test_access_control.py |
 | Every firewall command, status included (D-4) | A firewall change can end with the platform unreachable, and reading the ruleset maps the attack surface, so no account but the owner may even look (see `THREAT-MODEL.md`, "Firewall control access gating"). | Enforced |
 | `watchdog/set` | Enforcement controls: a bad threshold auto-restarts add-ons and a hard cap changes host containers. | Enforced |
-| `entity_remap/apply`, `permissions/sidebar/push` (D-23) | Both rewrite configuration or per-user policy, the same takeover surface D-4 closes. Finding references stays open to admins. | Enforced |
+| `entity_remap/apply`, `entity_remap/rewrite_entry_reference`, `permissions/sidebar/push` (D-23) | They rewrite configuration (the second, another integration's stored configuration) or per-user policy, the same takeover surface D-4 closes. Finding references, the broken-reference sweep and the disable pre-check are read-only and stay open to admins. | Enforced, verified by test_access_control.py and test_entity_remap_integration_refs.py |
+| `network/overview`, `unifi_ledger/get` (security review 2026-12) | The overview lists every UniFi client and device with hostname, address and MAC; the ledger carries the gateway's firewall policies, zones and ACL rules. That is the map of the house netscan status and `inventory/*` already keep from non-owners, read from the controller instead of the Probe. A non-owner admin's panel shows the refusal in those two cards. | Enforced |
 
 The second tier is conditional, applied inside the handlers via `_async_target_is_admin`: `users/update`, `users/deactivate`, `users/delete`, `users/revoke_token`, and `users/revoke_all_sessions` become owner-only whenever the target is an admin-group user (the owner or a `GROUP_ID_ADMIN` member), resolved server-side from `hass.auth`. An admin who can cut off other admins through HA SOC can take the platform over; a non-owner admin keeps those commands for non-admin targets, so the admins tier still means routine user management. `users/update` is included because the general endpoint must not demote, deactivate, or rewrite the owner or another administrator. `users/create` and `users/update` are also owner-only whenever the request would put a user into the admin group (`group_ids` containing `GROUP_ID_ADMIN`), so a non-owner administrator cannot create or promote another administrator. The check never trusts anything the client sent beyond the user id, and it looks at group membership rather than `User.is_admin`, because `is_admin` is False for a deactivated admin-group user, exactly the account this gate still protects. An unknown id returns False so the command's own not-found handling answers, disclosing nothing beyond the id's absence (D-23 option (a)). `ws_users_update` also refuses `is_active: False` for the owner even when the owner asks, because core's dedicated deactivate path protects the owner but `async_update_user` accepts `is_active` directly.
 
@@ -64,6 +65,19 @@ What this does not do: it validates YAML syntax, not dashboard semantics, and it
 ### Cosmetic controls
 
 Everything in permissions.py is cosmetic. Setting a view's `visible` list, flipping `require_admin` / `show_in_sidebar`, or pushing `hiddenPanels` only changes what a user's own frontend renders. None of it is enforced by the backend: any authenticated user can call `lovelace/config` for any dashboard `url_path` and get its full configuration; there is no permission check on that command in core, and nothing in the module changes that. The only real enforcement lever for "should this user reach X" is the admin / non-admin split on the account, handled in users.py. `permissions/sidebar/push` is still an admin acting on another user, so it is audited with the target and the full hidden set. `require_admin=True` on the panel hides it from non-admin sidebars; it never protects data.
+
+#### What can and cannot be changed, and why
+
+| Control in the Permissions Matrix | Changeable from HA SOC | Why | Effect |
+| --- | --- | --- | --- |
+| A view's `visible` on a storage dashboard | Yes | HA SOC saves the config through core's own dashboard object, the same save the dashboard editor uses. | Cosmetic: hides the view in that user's frontend only. |
+| A view's `visible` on a YAML dashboard | No | Core refuses every save on a YAML dashboard ("Not supported"). Set `visible:` in the YAML file. | Cosmetic. |
+| A view with no `path` | No | A position is not a stable address: it shifts when views are reordered, so a stored policy would land on another view. Give the view a URL path first. | Cosmetic. |
+| `require_admin`, `show_in_sidebar` on a storage dashboard | Yes, through core's `lovelace/dashboards/update` (admin) | The dashboard item belongs to core's dashboards collection, which only core's own command can update. | `require_admin` hides the panel from non-admins; it never protects the config. `show_in_sidebar` is purely visual. |
+| `require_admin`, `show_in_sidebar` on a YAML dashboard | No | They come from the `dashboards:` entry in configuration.yaml. | As above. |
+| `require_admin`, `show_in_sidebar` on the legacy built-in default | No | It has no collection item. Core 2026.x migrates it to a `lovelace` storage dashboard, which can be changed. | As above. |
+| Per-user hidden sidebar panels (`sidebar/push`, owner-only) | Yes | Written to the user's own frontend storage. | Cosmetic: the user can unhide them. |
+| Group policy (what an admin or a user may do) | No | The admin, user and read-only policies are constants in core (`auth/permissions/system_policies.py`), and `auth_store.py` reassigns them to the three system groups on every load, so even an edited storage file does not change them. Core has no command that edits a group. | The admin / non-admin split on the account (Users & Access) is the only enforced lever. |
 
 In the frontend, owner flags and disabled buttons are cosmetic and only prevent dead clicks; the server resolves the target and enforces regardless. The tab gate fails closed: a rejected `ha_soc/access/info` call is treated as denied, `_isOwner` in every view defaults to false and stays false when the lookup fails, and the Settings tab is never rendered for a non-owner. Core commands (`system_log/list`, container logs) are called directly because core already admin-gates them and the panel gates all tab content first.
 
@@ -256,8 +270,29 @@ the WSL test harness) and once duplicated in the Probe's
 access to the Core add-on's Python package; the two are kept in sync by
 hand and this duplication is a known maintenance cost.
 
-Flood protection mirrors netscan's precedent (payload-shape bounding, not
-rate-limiting): the Probe buffers received entries in a bounded in-memory
+The listener binds as root, because the owner may choose a port below 1024,
+and becomes `nobody` before the first datagram is parsed: it binds the
+socket itself, drops privileges, and only then hands the socket to asyncio,
+whose reader would otherwise be registered before the endpoint call returns.
+Datagrams that arrive in between wait in the kernel buffer. A later change of port or a re-enable needs root again,
+so the process exits cleanly instead and s6 starts it afresh. Datagrams are
+cut to `DATAGRAM_MAX` (8 KiB) before decoding, and the structured-data walk
+is linear in the line, so no single datagram costs more than a short one.
+
+Each sender address has a token bucket (`SOURCE_RATE_PER_SECOND`, burst
+`SOURCE_BURST`, at most `SOURCES_MAX` addresses tracked), so one chatty or
+hostile host cannot push every other sender's entries out of the buffer
+before Core drains it. Entries refused by the bucket or pushed out of the
+full buffer are counted and reported to Core as `dropped` in the receiver
+status. Each entry carries `source_ip`, the address the datagram came from,
+beside the `hostname` the sender claims. Both fields are only sent when the
+integration's poll response lists them in `accepts`, so an older integration
+whose schema rejects unknown keys keeps working. Residual: UDP source
+addresses can be forged on the LAN, so a host that forges many addresses
+still gets many buckets. A source allowlist for the receiver is backlog.
+
+Beyond that, flood protection mirrors netscan's precedent (payload-shape
+bounding): the Probe buffers received entries in a bounded in-memory
 deque (`BUFFER_MAX`, drop-oldest on overflow) between "received over UDP"
 and its next periodic batch POST to Core, since Core is only pushed to every
 `BATCH_INTERVAL_SECONDS`, not continuously; `INGEST_SERVICE_SCHEMA`'s
@@ -308,7 +343,7 @@ Declaring `docker_api` sets the Supervisor rating to 1 unconditionally, a delibe
 
 The shared probe secret is created by whichever service starts first under `umask 077` with `noclobber`, so racing services cannot end up with two values; every service also `chmod 600`s a pre-existing file because the first live verification run found it at 0644. The port scanner's root block does only secret creation and `bashio::config`, then re-execs as `nobody`; the secret file stays root-owned at 0600 and its value is handed down in an exported variable, the same channel `SUPERVISOR_TOKEN` travels in. The re-exec goes through `bashio "$0"` rather than `"$0"` because the shebang's `with-contenv` half re-reads `/run/s6/container_environment/*`, whose readability as `nobody` is not a verified fact, and the current environment already carries everything. If `s6-setuidgid` is missing the scan runs as root with a logged warning rather than crash-looping.
 
-SNMP hardening: a daemon-specific `ha_soc_snmp` account (no home, no shell) keeps the `nobody` scanner from reading Net-SNMP's mode-0600 localized USM key database; configuration arrives only from the owner-only settings service and represents only SNMPv3 USM AuthPriv; disabling is credential retirement (runtime config and USM database deleted); the listen address must be assigned in the shared namespace and never 0.0.0.0 or `::`; plaintext passphrases exist only in the mode-0600 createUser file during snmpd's initialization window; snmpset and tempio are absent. The safe-token constraint on usernames and passphrases keeps values unambiguous in snmpd.conf and prevents injection at the Probe boundary; dormant credentials are never transmitted merely because the Probe is polling.
+SNMP hardening: a daemon-specific `ha_soc_snmp` account (no home, no shell) keeps the `nobody` scanner from reading Net-SNMP's mode-0600 localized USM key database; configuration arrives only from the owner-only settings service and represents only SNMPv3 USM AuthPriv; disabling is credential retirement (snmpd stopped, runtime config and USM database deleted); the listen address must be assigned in the shared namespace and never 0.0.0.0 or `::`, and Core rejects IPv6 link-local and zone-scoped addresses; plaintext passphrases exist only in the mode-0660 `root:ha_soc_snmp` createUser file during snmpd's initialization window, and that file is deleted if snmpd fails to start; snmpd starts with an empty environment, so the privilege-dropped daemon does not hold the add-on's Supervisor token; snmpset and tempio are absent. The Probe's AppArmor profile grants `kill` so the root supervisor can stop the privilege-dropped snmpd, and `chown` so it can hand the persistent store snmpd rewrites back to `root:ha_soc_snmp` before every start, rewrite and delete; it grants neither `dac_override`, `dac_read_search` nor `fowner` (docs/SNMPV3.md, "Agent and wire facts"). The safe-token constraint on usernames and passphrases keeps values unambiguous in snmpd.conf and prevents injection at the Probe boundary; dormant credentials are never transmitted merely because the Probe is polling.
 
 ### CI
 
@@ -330,7 +365,9 @@ The general Store is also `private=True, atomic_writes=True`: findings, per-user
 
 The NVD key is fetched immediately before each HTTP request inside `_async_query_nvd` and dropped with that frame; no parameter, attribute, or global carries it between requests, and `_async_correlate_cves` asks only for presence because pacing depends only on whether a key exists. The GitHub token is fetched per repo inside `_fetch_repo_signals` and dropped; `async_refresh_github_signals` and integration_security.py check presence only. The UniFi keys are fetched into a short-lived `_Conn` whose repr masks the key (the generated dataclass repr would print it into any log line), used for one snapshot, and dropped; nothing long-lived holds a key. Pi-hole's `_Conn` is the same shape, carries the sid in a custom header so it never lands in a proxy access log, and logs out after every snapshot. unifi_core.py copies an explicit whitelist of fields per snapshot instead of copying `.raw` and redacting, so `x_passphrase`, `x_authkey`, serials, tokens, and the rest of the `x_*` family cannot leak into a panel payload; `_snapshot_wlans` copies only id, name, and enabled.
 
-`INTEGRATION_LOCATOR_KEYS` are the only keys HA SOC ever reads out of another integration's config entry (SEC-4). Peripherals matching and Entity ReMap's fallback need to know where a device or entity lives, never its credentials; stringifying whole entries would sweep passwords into a search haystack, the exact pattern the scanner flags elsewhere. `iter_locator_strings` in peripherals.py is the single reading point: nested dicts are descended only under a locator key with the allowlist applied again at every level, non-string scalars are skipped, and nothing read is persisted beyond the entry id, domain, and title. A device path or entity id that appears only inside a stored password does not produce a match, and that is correct.
+`INTEGRATION_LOCATOR_KEYS` are the only keys peripherals matching reads out of another integration's config entry (SEC-4), and the only keys Entity ReMap's template-mention fallback reads. Peripherals matching and Entity ReMap's fallback need to know where a device or entity lives, never its credentials; stringifying whole entries would sweep passwords into a search haystack, the exact pattern the scanner flags elsewhere. `iter_locator_strings` in peripherals.py is the single reading point: nested dicts are descended only under a locator key with the allowlist applied again at every level, non-string scalars are skipped, and nothing read is persisted beyond the entry id, domain, and title. A device path or entity id that appears only inside a stored password does not produce a match, and that is correct.
+
+Entity ReMap's reference walk (`integration_refs.entry_entity_references`, decision of 2026-12-06) reads further, because a key allowlist could not see where integrations actually keep entity_ids (keymaster's door sensor sits under `sensorname`). It keeps the property SEC-4 exists for. Nothing under a credential-shaped key is read at all (`is_credential_key`), at any depth. Of what is read, only values that parse as an entity_id under core's `valid_entity_id` are ever returned, so a password, token or PIN cannot reach a result even if it were stored under an innocent key, unless the secret itself is literally of the form `domain.object_id`; the sweep additionally requires a known entity domain, and the tests carry such a secret-shaped value to prove it never surfaces. Nothing is logged, and nothing is persisted except the one value a per-location rewrite changes. The per-location rewrite (`async_rewrite_entry_reference`) is owner-only, refuses any location the walker did not itself report for the old id (so a credential key, a dict-key position or a modeled helper field cannot be written through it), and its backup is a record of the changed value only, never a snapshot of the entry. Alarmo's storage is read field by field from an explicit list; its `users` (the arm and disarm codes) and `config` are never read, and HA SOC never writes that file.
 
 Diagnostics never include secrets, only whether each is configured; since SEC-1 the values do not pass through the module at all. `_PRIVATE_SETTING_KEYS` (`unifi_network_host`, `unifi_protect_host`, `observe_url`, `observe_host_name`) are not credentials but identify the installation, so they are redacted to a presence flag too. The `addon_paired` flag asks the secret store for presence only.
 
@@ -365,6 +402,23 @@ Completeness, not just consistency: the walk can reach a clean end even if the n
 Trade-off of the head rebuild: before the rebuild existed, hash-consistent records appended past `chain_head.json` made verification fail because the final `prev_hash` differed from the head hash. Now, after a restart, such records are absorbed into the head when the head loaded cleanly and the records continue exactly from it, and the only trace is an `audit_head_rebuilt` event (CEF severity 5) that records the old and new seq. This is needed so a crash between the fsynced append and the head write does not reuse sequence numbers. It means an attacker with write access who appends correctly chained records is detected only through that event, which is consistent with the limit stated above that same-access attackers can rewrite the chain.
 
 Wipe and rollback detection: after every successful flush the head is mirrored into the general store (`audit_head`), a separate file an attacker would have to falsify consistently. Only a successful flush advances the mirror. At startup an on-disk head that is absent or behind the mirror means the directory was wiped, replaced, or rolled back. The response is threefold: an `audit_chain_reset` record carrying both heads is written as the first record of the continued chain with the mirror's hash as its `prev_hash`, numbered `mirror_seq + 1`, so the discontinuity is itself chained; a Repairs issue is raised so a human sees it; and `chain_head.json` keeps a persistent reset marker. An on-disk head ahead of the mirror is normal: the mirror's save is debounced, so a crash can lose its last update while the head was written synchronously. While the marker exists, `async_verify_chain` reports `chain_reset` both when the store mirror is ahead of the on-disk head (wiped and not yet restarted) and while the head file carries the marker; the continued chain is still re-verified record by record, but `ok` would falsely claim an unbroken history, so until the marker ages out the honest answer is "reset, then clean" (work item 1.5). The Repairs issue is ERROR, not CRITICAL, because the chain has been continued and new records are being written; it means "evidence was destroyed and you must know", it is not fixable because nothing restores deleted records, and the operator's action is to investigate who could reach `.storage/`.
+
+Failed-login flood: `login_fail` records come from http.ban warnings, which
+an unauthenticated client can produce at will. Each is written as its own
+record up to 30 per source address and 300 in total per minute; past that
+they are counted, and when the minute ends one chained `login_fail_suppressed`
+record gives the count, the number of distinct addresses and the ten
+busiest. The per-address limit is well above any brute-force threshold, so
+the detection rules still see every pattern they look for. Without the
+limit, a flood could write without bound and the size cap would push older
+records, possibly the evidence of an earlier compromise, out of the log.
+
+Size-cap eviction: `audit_max_bytes` can remove day files that are younger
+than `audit_retention_days`. Retention then moves the anchor forward and
+verification still reports `ok`, so the loss would otherwise be silent. Any
+such removal writes a chained `audit_retention_cap_evicted` record (files,
+bytes, oldest and newest day, the cap and the retention period), and the
+`audit_cap_eviction` detection raises it as HIGH, one per day.
 
 File modes: the directory is 0o700 and every file in it is opened through `os.open` with 0o600, so no other uid can read the log; `makedirs`' mode is subject to umask and ignored for an existing directory, so the explicit chmod is what guarantees 0o700, and a plain `open()` would create files at the umask's 0o644. Files a pre-1.1 build left wider are tightened once at startup (work item 1.1).
 
@@ -426,6 +480,9 @@ Security-relevant claims carried from code comments that were not re-verified in
 - ha_soc_probe/config.yaml:42-43: the image-signing citation "docs source at commit 186ad06, docs/apps/security.md and docs/apps/publishing.md".
 - unifi.py `async_disable_firewall_policy` and `async_disable_acl_rule`: the full-object `PUT` round trip (GET, strip `id`/`index`/`metadata`, set `enabled` false, PUT, GET) is verified against the 10.4.57 OpenAPI schemas (`Create or update firewall policy`, `ACL rule update`, `Patch firewall policy`) and against fakes, not against a live console.
 - ha_soc_probe firewall `probe_capabilities`: that `iptables -m <ext> -h` and `-j <target> -h` exit zero exactly when the userspace extension is present is verified on iptables-legacy in a container, not on the shipped image; the first apply inside the test window is the kernel-side proof.
+- ha_soc_probe without `NET_RAW` (Supervisor 2026.12 reduced capability set, decisions.md 2026-12-03): that the `iptables` and `ip6tables` binaries in the shipped Alpine 3.24 image are the nf_tables variant. The recorded live fact (iptables v1.8.11 nf_tables, ha_soc_probe/DOCS.md) predates the current base image digest, and the legacy variant opens a raw socket, which would need `NET_RAW`.
+- ha_soc_probe without `NET_RAW`: that Alpine's `snmpd` opens no raw or packet socket for the MIB modules it loads. The run script shows none, but the daemon's own behavior was not traced.
+- ha_soc_probe file capabilities: that no binary in the base image carries a file capability such as `cap_net_raw+ep`, which would stop that binary from executing once the capability is outside the bounding set. The Dockerfile sets none; the base image was not inspected with `getcap -r /`.
 - ha_soc_probe firewall ICMP type numbers in `FIREWALL_ICMP_TYPES`: taken from the IANA ICMPv4 and ICMPv6 type registries, not verified against a live `ip6tables -p ipv6-icmp -h` listing.
 - unused_installs.py `_hacs_installed_repositories`: the HACS repository attributes `data.installed`, `data.category`, `data.domain`, `data.file_name`, and `data.full_name` are read from memory of the HACS source, not from a local clone; every read has a default and the check degrades to could_not_evaluate.
 - unused_installs.py `_defined_elements_sync`: that a bundle's `customElements.define` and `window.customCards.push` calls survive minification as literal strings has been checked against hand-written fixtures only, not against the cards installed on a live instance.

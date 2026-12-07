@@ -1,6 +1,19 @@
 # Security-sensitive runtime and delivery surfaces require owner review.
 /custom_components/ha_soc/ @trooperthorn
 /ha_soc_probe/ @trooperthorn
-/.github/workflows/ @trooperthorn
+/ha_soc_terminal/ @trooperthorn
 /SECURITY.md @trooperthorn
 
+# Release and supply chain: the release job imports scripts/ while it holds
+# contents:write and id-token:write, .grype.yaml decides which advisories the
+# image scan ignores, and the requirements and Dependabot files decide what
+# gets installed. CODEOWNERS itself is covered so the rule cannot be dropped
+# without review.
+/.github/ @trooperthorn
+/scripts/ @trooperthorn
+/.grype.yaml @trooperthorn
+/requirements-core.txt @trooperthorn
+/requirements-test.txt @trooperthorn
+/.release.json @trooperthorn
+/repository.yaml @trooperthorn
+/hacs.json @trooperthorn

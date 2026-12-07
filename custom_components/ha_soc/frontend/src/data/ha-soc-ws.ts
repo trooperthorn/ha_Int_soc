@@ -568,7 +568,13 @@ export interface HaSocSettings {
     port?: number | null;
     error?: string | null;
     reported_at?: string;
+    // Server-derived: the Probe has not yet reported on the configuration Core now holds.
+    pending?: boolean;
+    // Server-derived: no report within the Probe's heartbeat window, so the fields may be outdated.
+    stale?: boolean;
   } | null;
+  // Why the stored SNMP configuration cannot be served; the Probe is told SNMP is off meanwhile.
+  snmp_config_error?: string | null;
 }
 
 // Mirrors integration_security.py's async_integration_security_overview(): provenance, not safety.
@@ -1231,7 +1237,26 @@ export interface HaLogEntry {
 }
 
 // Mirrors entity_remap.py's async_find_references()/async_apply_remap(); nothing implies a fix until apply returns.
-export type EntityRemapKind = "automation" | "script" | "scene" | "dashboard" | "helper" | "other";
+// "integration" is another integration's config entry (rewritten only per location, on request);
+// "storage" is an integration's own storage file such as Alarmo's (never rewritten).
+export type EntityRemapKind =
+  | "automation"
+  | "script"
+  | "scene"
+  | "dashboard"
+  | "helper"
+  | "integration"
+  | "storage"
+  | "other";
+
+export interface EntityRemapLocation {
+  // Present on config-entry locations: the exact path rewriteEntryReference sends back.
+  path?: (string | number)[];
+  label: string;
+  rewritable: boolean;
+  // Storage locations: false when the referencing item is switched off inside the integration.
+  active?: boolean;
+}
 
 export interface EntityRemapReferenceItem {
   kind: EntityRemapKind;
@@ -1240,6 +1265,17 @@ export interface EntityRemapReferenceItem {
   editable: boolean;
   reason: string | null;
   template_only: boolean;
+  domain?: string;
+  rewritable?: boolean;
+  locations?: EntityRemapLocation[];
+  entry_disabled?: boolean;
+}
+
+// A configured storage source this pass could not read; a result without it is not an all-clear.
+export interface StorageSourceNotRead {
+  domain: string;
+  name: string;
+  error: string | null;
 }
 
 export interface EntityRemapReport {
@@ -1249,24 +1285,93 @@ export interface EntityRemapReport {
   scene: EntityRemapReferenceItem[];
   dashboard: EntityRemapReferenceItem[];
   helper: EntityRemapReferenceItem[];
+  // Optional for older backends.
+  integration?: EntityRemapReferenceItem[];
+  storage?: EntityRemapReferenceItem[];
   other: EntityRemapReferenceItem[];
   total_count: number;
   editable_count: number;
+  rewritable_count?: number;
+  sources_not_read?: StorageSourceNotRead[];
   paths: { automation: string; script: string; scene: string };
 }
 
 export interface EntityRemapApplyResult {
   old_entity_id: string;
   new_entity_id: string;
-  fixed: Record<EntityRemapKind, number>;
+  fixed: Partial<Record<EntityRemapKind, number>>;
   errors: string[];
   // Pre-rewrite snapshot paths under .storage/ha_soc_remap/ (kept 30 days); optional for older backends.
   backups?: string[];
 }
 
+// Mirrors entity_remap.py's async_rewrite_entry_reference(): one location of one config entry.
+export interface EntryReferenceRewriteResult {
+  entry_id: string;
+  domain: string;
+  title: string;
+  location: string;
+  old_entity_id: string;
+  new_entity_id: string;
+  backup: string;
+  reload_scheduled: boolean;
+}
+
 export interface BrokenEntityReference {
   entity_id: string;
-  referenced_by: { kind: string; name: string }[];
+  // "missing": no registry entry and no state; "disabled": a registry entry with disabled_by set.
+  status?: "missing" | "disabled" | null;
+  disabled_by?: string | null;
+  referenced_by: {
+    kind: string;
+    name: string;
+    location?: string;
+    domain?: string;
+    entry_id?: string;
+    active?: boolean;
+  }[];
+}
+
+export interface StorageSourceSummary {
+  domain: string;
+  name: string;
+  readable: boolean;
+  security_relevant: boolean;
+  error: string | null;
+  storage_version: unknown;
+  version_verified: boolean;
+  reference_count: number;
+  // Alarmo areas: enabled sensors and how many of them still resolve.
+  groups: { name: string; active: number; usable: number }[];
+}
+
+export interface EntityReferenceScan {
+  broken: BrokenEntityReference[];
+  sources_not_read?: StorageSourceNotRead[];
+  storage_sources?: StorageSourceSummary[];
+}
+
+// Mirrors entity_remap.py's async_disable_precheck().
+export interface DisablePrecheckEntity {
+  entity_id: string;
+  registry_status: "enabled" | "disabled" | "not_in_registry";
+  disabled_by: string | null;
+  referenced: boolean;
+  reference_count: number;
+  references: {
+    kind: string;
+    name: string;
+    template_only: boolean;
+    locations?: string[];
+    active?: boolean;
+  }[];
+  warning: string | null;
+}
+
+export interface DisablePrecheckResult {
+  entities: DisablePrecheckEntity[];
+  referenced_count: number;
+  sources_not_read: StorageSourceNotRead[];
 }
 
 export interface AccessInfo {
@@ -1364,8 +1469,25 @@ export interface AuditCategoryStats {
 export const fetchAuditCategoryStats = (hass: HomeAssistant) =>
   ws<AuditCategoryStats>(hass, { type: "ha_soc/audit/category_stats" });
 
+// One dashboard as permissions.py lists it. Metadata comes from core's own
+// dashboard item; editable_* say what the matrix may change and
+// read_only_reason says why not ("yaml": core refuses every save on a YAML
+// dashboard; "built_in": the legacy default dashboard has no item, so no flags).
+export interface PermissionsDashboard {
+  id: string | null;
+  url_path: string | null;
+  title: string | null;
+  icon: string | null;
+  mode: string | null;
+  require_admin: boolean | null;
+  show_in_sidebar: boolean | null;
+  editable_flags: boolean;
+  editable_views: boolean;
+  read_only_reason: "yaml" | "built_in" | null;
+}
+
 export const fetchDashboards = (hass: HomeAssistant) =>
-  ws<{ dashboards: Record<string, unknown>[] }>(hass, { type: "ha_soc/permissions/dashboards/list" }).then(
+  ws<{ dashboards: PermissionsDashboard[] }>(hass, { type: "ha_soc/permissions/dashboards/list" }).then(
     (r) => r.dashboards
   );
 
@@ -1375,24 +1497,31 @@ export const fetchDashboardConfig = (hass: HomeAssistant, urlPath: string | null
     url_path: urlPath,
   }).then((r) => r.config);
 
+// everyone writes visible: true; otherwise the listed users, and an empty
+// list writes visible: false (hidden from everyone).
 export const setViewVisibility = (
   hass: HomeAssistant,
   urlPath: string | null,
   viewPath: string,
-  userIds: string[]
+  userIds: string[],
+  everyone = false
 ) =>
   ws(hass, {
     type: "ha_soc/permissions/view_visibility/set",
     url_path: urlPath,
     view_path: viewPath,
     user_ids: userIds,
+    everyone,
   });
 
+// require_admin / show_in_sidebar go through core's own admin command, the
+// same one Settings > Dashboards uses, so core validates and stores them.
+// HA SOC audits the result from the panel registry diff (dashboard_panels_change).
 export const setDashboardFlags = (
   hass: HomeAssistant,
   dashboardId: string,
   flags: { require_admin?: boolean; show_in_sidebar?: boolean }
-) => ws(hass, { type: "ha_soc/permissions/dashboard_flags/set", dashboard_id: dashboardId, ...flags });
+) => ws(hass, { type: "lovelace/dashboards/update", dashboard_id: dashboardId, ...flags });
 
 export const pushSidebarPolicy = (hass: HomeAssistant, userId: string, hiddenPaths: string[]) =>
   ws(hass, {
@@ -1729,10 +1858,32 @@ export const applyEntityRemap = (
     backup_acknowledged: backupAcknowledged,
   });
 
+export const fetchEntityReferenceScan = (hass: HomeAssistant) =>
+  ws<EntityReferenceScan>(hass, { type: "ha_soc/entity_remap/broken_references" });
+
 export const fetchBrokenEntityReferences = (hass: HomeAssistant) =>
-  ws<{ broken: BrokenEntityReference[] }>(hass, { type: "ha_soc/entity_remap/broken_references" }).then(
-    (r) => r.broken
-  );
+  fetchEntityReferenceScan(hass).then((r) => r.broken);
+
+// Owner-only server-side, like apply; every key is vol.Required.
+export const rewriteEntryReference = (
+  hass: HomeAssistant,
+  entryId: string,
+  path: (string | number)[],
+  oldEntityId: string,
+  newEntityId: string,
+  backupAcknowledged: boolean
+) =>
+  ws<EntryReferenceRewriteResult>(hass, {
+    type: "ha_soc/entity_remap/rewrite_entry_reference",
+    entry_id: entryId,
+    path: path,
+    old_entity_id: oldEntityId,
+    new_entity_id: newEntityId,
+    backup_acknowledged: backupAcknowledged,
+  });
+
+export const disablePrecheck = (hass: HomeAssistant, entityIds: string[]) =>
+  ws<DisablePrecheckResult>(hass, { type: "ha_soc/entity_remap/disable_precheck", entity_ids: entityIds });
 
 export const fetchSecurityHealth = (hass: HomeAssistant) =>
   ws<SecurityOverview>(hass, { type: "ha_soc/security_health/list" });
@@ -2267,15 +2418,17 @@ export const sendTerminalExportEvent = (
   });
 
 
-// --- HACS force refresh and update -------------------------------------------
-// Mirrors hacs_updates.py. Reads are panel-tier; refresh_all and update_all
-// are owner-only server-side regardless of the access setting.
+// --- HACS / Marketplace force refresh and update ------------------------------
+// Mirrors hacs_updates.py. Reads are panel-tier; refresh_all, update_all and
+// enable_update_entities are owner-only server-side regardless of the access
+// setting. On core 2026.12+ the backend reads the built-in Marketplace, which
+// replaced HACS; status.label says which one is in use.
 
 export interface HacsRepositoryRow {
   id: string;
   full_name: string;
-  // The GitHub owner (data.full_name split on "/"), always present, unlike
-  // authors below which is manifest codeowners and often empty.
+  // The GitHub owner (data.full_name split on "/"), lowercased, always
+  // present, unlike authors below which is manifest codeowners and often empty.
   owner: string;
   category: string;
   installed_version: string | null;
@@ -2283,6 +2436,12 @@ export interface HacsRepositoryRow {
   pending_update: boolean;
   entity_id: string | null;
   entity_state: string | null;
+  // The Marketplace migration kept HACS update entities disabled; a disabled
+  // entity has no state, so an install through it would silently do nothing.
+  entity_disabled: boolean;
+  entity_available: boolean;
+  // Why Install skips this row (no entity, disabled, not loaded, unavailable).
+  blocked_reason: string | null;
   in_progress: boolean;
   authors: string[];
   // ISO 8601 release/update timestamp, or null when HACS hasn't populated one.
@@ -2299,8 +2458,11 @@ export interface HacsStatus {
   available: boolean;
   // Why HACS could not be read: not installed, disabled, or not shaped as expected.
   reason: string | null;
+  // "Marketplace" when core's built-in Marketplace is loaded, else "HACS".
+  label: string;
   repositories: HacsRepositoryRow[];
   pending: number;
+  disabled_entities: number;
   last_refresh: string | null;
   last_update: string | null;
   // Persisted owner filter (server-side, owner-only to change).
@@ -2311,6 +2473,11 @@ export interface HacsStatus {
   refresh_done: number;
   refresh_failed: number;
   refresh_started_at: string | null;
+  update_in_progress: boolean;
+  update_total: number;
+  update_done: number;
+  // full_name of the repository being installed now.
+  update_current: string | null;
 }
 
 export interface HacsRefreshResult {
@@ -2323,7 +2490,9 @@ export interface HacsRefreshResult {
 }
 
 export interface HacsUpdateResult {
-  installed: { full_name: string; from: string | null; to: string | null; entity_id: string }[];
+  // Only installs whose installed version actually changed; an install that
+  // returned without changing it is reported under failed.
+  installed: { full_name: string; category: string; from: string | null; to: string | null; entity_id: string }[];
   skipped: { full_name: string; reason: string }[];
   failed: { full_name: string; error: string }[];
   at: string;
@@ -2355,3 +2524,17 @@ export const hacsUpdateAll = (
 
 export const hacsSetOwners = (hass: HomeAssistant, owners: string[]) =>
   ws<HacsStatus>(hass, { type: "ha_soc/hacs/set_owners", owners });
+
+export interface HacsEnableResult {
+  enabled: string[];
+  count: number;
+  // Core reloads the Marketplace this long after the registry write; the
+  // entities have no state until then.
+  reload_after_seconds: number;
+}
+
+export const hacsEnableUpdateEntities = (hass: HomeAssistant, repositoryIds?: string[]) =>
+  ws<HacsEnableResult>(hass, {
+    type: "ha_soc/hacs/enable_update_entities",
+    ...(repositoryIds ? { repository_ids: repositoryIds } : {}),
+  });
