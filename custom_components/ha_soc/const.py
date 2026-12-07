@@ -206,6 +206,10 @@ DEFAULT_UNIFI_VERIFY_SSL = True
 # Hardcoded literals; only the host ever comes from the user.
 UNIFI_NETWORK_API_PATH = "/proxy/network/integration/v1"
 UNIFI_PROTECT_API_PATH = "/proxy/protect/integration/v1"
+# The controller's private v2 API. Used for one read route only, traffic-flows
+# for threat events, from unifi_threats.py (docs/decisions.md, "UniFi threat
+# events"); the Integration API has no threat, IPS or event route.
+UNIFI_NETWORK_V2_PATH = "/proxy/network/v2/api/site"
 
 CONF_PIHOLE_HOST = "pihole_host"
 CONF_PIHOLE_API_KEY = "pihole_api_key"
