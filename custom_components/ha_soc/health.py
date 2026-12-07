@@ -18,6 +18,7 @@ from typing import Any
 from homeassistant.auth.const import GROUP_ID_ADMIN
 from homeassistant.config_entries import (
     SIGNAL_CONFIG_ENTRY_CHANGED,
+    SOURCE_IGNORE,
     SOURCE_REAUTH,
     ConfigEntry,
     ConfigEntryChange,
@@ -178,6 +179,16 @@ def _proxy_trust_problems(http_conf: dict) -> list[str]:
     return problems
 
 
+def _tracked(entry: ConfigEntry) -> bool:
+    """Whether Health reports on this config entry.
+
+    An ignored discovery (source ``ignore``) is stored as a config entry that
+    is always not_loaded. It records the user's choice not to set something
+    up, not an integration with a problem, so it gets no Health row.
+    """
+    return entry.source != SOURCE_IGNORE
+
+
 def _hour_bucket(moment: datetime) -> int:
     return int(moment.timestamp() // 3600)
 
@@ -246,10 +257,19 @@ class IntegrationHealth:
     async def async_start(self) -> None:
         await self._async_refresh_attribution_maps()
 
-        for entry in self.hass.config_entries.async_entries():
-            self._store.data["integration_health"][entry.entry_id] = (
-                self._build_health_record(entry)
-            )
+        records = self._store.data["integration_health"]
+        current = {
+            entry.entry_id: entry
+            for entry in self.hass.config_entries.async_entries()
+            if _tracked(entry)
+        }
+        # Rows persist in the store, so an entry removed while HA SOC was not
+        # running would keep its row forever. HA SOC's own entry is the common
+        # case: removing it unloads HA SOC before core announces the removal.
+        for stale_id in set(records) - set(current):
+            records.pop(stale_id, None)
+        for entry_id, entry in current.items():
+            records[entry_id] = self._build_health_record(entry)
         self._store.async_schedule_save()
 
         self._dispatcher_unsub = async_dispatcher_connect(
@@ -306,7 +326,7 @@ class IntegrationHealth:
     async def _on_entry_changed(
         self, change: ConfigEntryChange, entry: ConfigEntry
     ) -> None:
-        if change == ConfigEntryChange.REMOVED:
+        if change == ConfigEntryChange.REMOVED or not _tracked(entry):
             self._store.data["integration_health"].pop(entry.entry_id, None)
             self._retry_buckets.pop(entry.entry_id, None)
             self._unavail_samples.pop(entry.entry_id, None)

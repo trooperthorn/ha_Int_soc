@@ -8,7 +8,7 @@ Trust boundaries, enforced versus cosmetic controls, secret handling, redaction 
 
 Every `ha_soc/*` command is gated by `@require_soc_access` (admin, plus HA SOC's own `access_level` setting), regardless of the panel being registered `require_admin=True`; panel visibility is cosmetic, so the real gate is the websocket layer. A security-posture tool is itself a high-value target, so it defaults to owner-only. The one exception is `ha_soc/access/info` (and `ha_soc/version/get`), which stay on plain `require_admin` so an admin locked out by `access_level` can still ask why, instead of every command silently returning unauthorized.
 
-`ha_soc/hacs/refresh_all` and `ha_soc/hacs/update_all` are `@require_owner`: the first spends GitHub API calls against HACS's rate-limit budget and the second installs code into this process. `ha_soc/hacs/status` is a read at the panel tier. Both writes are audited with their outcome lists.
+`ha_soc/hacs/refresh_all`, `ha_soc/hacs/update_all` and `ha_soc/hacs/enable_update_entities` are `@require_owner`: the first spends GitHub API calls against the rate-limit budget, the second installs code into this process, and the third is what lets an install run at all. `ha_soc/hacs/set_owners` is owner-only and audited as `hacs_set_owners`. `ha_soc/hacs/status` is a read at the panel tier. Both writes are audited with their outcome lists.
 
 Above that baseline sit two owner-only tiers. `@require_owner` refuses a non-owner admin even under `owner_and_admins` (D-4, D-5, D-23):
 
@@ -65,6 +65,19 @@ What this does not do: it validates YAML syntax, not dashboard semantics, and it
 ### Cosmetic controls
 
 Everything in permissions.py is cosmetic. Setting a view's `visible` list, flipping `require_admin` / `show_in_sidebar`, or pushing `hiddenPanels` only changes what a user's own frontend renders. None of it is enforced by the backend: any authenticated user can call `lovelace/config` for any dashboard `url_path` and get its full configuration; there is no permission check on that command in core, and nothing in the module changes that. The only real enforcement lever for "should this user reach X" is the admin / non-admin split on the account, handled in users.py. `permissions/sidebar/push` is still an admin acting on another user, so it is audited with the target and the full hidden set. `require_admin=True` on the panel hides it from non-admin sidebars; it never protects data.
+
+#### What can and cannot be changed, and why
+
+| Control in the Permissions Matrix | Changeable from HA SOC | Why | Effect |
+| --- | --- | --- | --- |
+| A view's `visible` on a storage dashboard | Yes | HA SOC saves the config through core's own dashboard object, the same save the dashboard editor uses. | Cosmetic: hides the view in that user's frontend only. |
+| A view's `visible` on a YAML dashboard | No | Core refuses every save on a YAML dashboard ("Not supported"). Set `visible:` in the YAML file. | Cosmetic. |
+| A view with no `path` | No | A position is not a stable address: it shifts when views are reordered, so a stored policy would land on another view. Give the view a URL path first. | Cosmetic. |
+| `require_admin`, `show_in_sidebar` on a storage dashboard | Yes, through core's `lovelace/dashboards/update` (admin) | The dashboard item belongs to core's dashboards collection, which only core's own command can update. | `require_admin` hides the panel from non-admins; it never protects the config. `show_in_sidebar` is purely visual. |
+| `require_admin`, `show_in_sidebar` on a YAML dashboard | No | They come from the `dashboards:` entry in configuration.yaml. | As above. |
+| `require_admin`, `show_in_sidebar` on the legacy built-in default | No | It has no collection item. Core 2026.x migrates it to a `lovelace` storage dashboard, which can be changed. | As above. |
+| Per-user hidden sidebar panels (`sidebar/push`, owner-only) | Yes | Written to the user's own frontend storage. | Cosmetic: the user can unhide them. |
+| Group policy (what an admin or a user may do) | No | The admin, user and read-only policies are constants in core (`auth/permissions/system_policies.py`), and `auth_store.py` reassigns them to the three system groups on every load, so even an edited storage file does not change them. Core has no command that edits a group. | The admin / non-admin split on the account (Users & Access) is the only enforced lever. |
 
 In the frontend, owner flags and disabled buttons are cosmetic and only prevent dead clicks; the server resolves the target and enforces regardless. The tab gate fails closed: a rejected `ha_soc/access/info` call is treated as denied, `_isOwner` in every view defaults to false and stays false when the lookup fails, and the Settings tab is never rendered for a non-owner. Core commands (`system_log/list`, container logs) are called directly because core already admin-gates them and the panel gates all tab content first.
 

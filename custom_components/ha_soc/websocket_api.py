@@ -297,7 +297,6 @@ def async_register_websocket_api(hass: HomeAssistant) -> None:
         ws_permissions_dashboards_list,
         ws_permissions_dashboard_config,
         ws_permissions_view_visibility_set,
-        ws_permissions_dashboard_flags_set,
         ws_permissions_sidebar_push,
         ws_permissions_drift_check,
         ws_risk_list,
@@ -372,6 +371,7 @@ def async_register_websocket_api(hass: HomeAssistant) -> None:
         ws_hacs_refresh_all,
         ws_hacs_update_all,
         ws_hacs_set_owners,
+        ws_hacs_enable_update_entities,
         ws_containers_resources,
         ws_watchdog_status,
         ws_watchdog_set,
@@ -779,6 +779,11 @@ VIEW_VISIBILITY_MESSAGES: dict[str, str] = {
     ),
     "dashboard_not_found": "The dashboard no longer exists; reload the matrix.",
     "view_not_found": "The view no longer exists on that dashboard; reload the matrix.",
+    "view_has_no_path": (
+        "This view has no `path`, so HA SOC cannot address it reliably (a position "
+        "shifts when views are reordered). Give the view a URL path in its view "
+        "settings, then reload the matrix."
+    ),
     "dashboard_load_failed": "Home Assistant could not load the dashboard; see the Core log.",
     "dashboard_save_failed": "Home Assistant could not save the dashboard; see the Core log.",
     "lovelace_internals_unavailable": (
@@ -798,14 +803,16 @@ def view_visibility_error_message(reason: str | None) -> str:
         vol.Required("type"): "ha_soc/permissions/view_visibility/set",
         vol.Optional("url_path"): vol.Any(None, str),
         vol.Required("view_path"): str,
-        vol.Required("user_ids"): [str],
+        vol.Required("user_ids"): vol.All([str], vol.Length(max=500)),
+        vol.Optional("everyone", default=False): bool,
     }
 )
 @websocket_api.async_response
 async def ws_permissions_view_visibility_set(hass: HomeAssistant, connection, msg: dict) -> None:
+    """Write one view's `visible`: everyone, the listed users, or nobody (empty list)."""
     runtime = _runtime(hass)
     ok, reason = await runtime.permissions.async_set_view_visibility(
-        msg.get("url_path"), msg["view_path"], msg["user_ids"]
+        msg.get("url_path"), msg["view_path"], msg["user_ids"], everyone=msg["everyone"]
     )
     if not ok:
         connection.send_error(
@@ -815,43 +822,11 @@ async def ws_permissions_view_visibility_set(hass: HomeAssistant, connection, ms
     runtime.audit.async_log(
         "lovelace_change",
         user_id=connection.user.id,
-        detail={"url_path": msg.get("url_path"), "view_path": msg["view_path"], "user_ids": msg["user_ids"]},
-    )
-    connection.send_result(msg["id"], {"ok": True})
-
-
-@require_soc_access
-@websocket_api.websocket_command(
-    {
-        vol.Required("type"): "ha_soc/permissions/dashboard_flags/set",
-        vol.Required("dashboard_id"): str,
-        vol.Optional("require_admin"): bool,
-        vol.Optional("show_in_sidebar"): bool,
-    }
-)
-@websocket_api.async_response
-async def ws_permissions_dashboard_flags_set(hass: HomeAssistant, connection, msg: dict) -> None:
-    runtime = _runtime(hass)
-    ok, reason = await runtime.permissions.async_set_dashboard_flags(
-        msg["dashboard_id"],
-        require_admin=msg.get("require_admin"),
-        show_in_sidebar=msg.get("show_in_sidebar"),
-    )
-    if not ok:
-        connection.send_error(msg["id"], reason or "set_failed", "Could not update dashboard flags")
-        return
-    # Only flags present in the message are recorded.
-    runtime.audit.async_log(
-        "lovelace_change",
-        user_id=connection.user.id,
         detail={
-            "action": "dashboard_flags_set",
-            "dashboard_id": msg["dashboard_id"],
-            "flags": {
-                key: msg[key]
-                for key in ("require_admin", "show_in_sidebar")
-                if key in msg
-            },
+            "url_path": msg.get("url_path"),
+            "view_path": msg["view_path"],
+            "user_ids": msg["user_ids"],
+            "everyone": msg["everyone"],
         },
     )
     connection.send_result(msg["id"], {"ok": True})
@@ -3496,7 +3471,7 @@ async def ws_hacs_refresh_all(hass: HomeAssistant, connection, msg: dict) -> Non
 )
 @websocket_api.async_response
 async def ws_hacs_update_all(hass: HomeAssistant, connection, msg: dict) -> None:
-    from .hacs_updates import HacsUnavailable, async_hacs_update_all
+    from .hacs_updates import HacsBusy, HacsUnavailable, async_hacs_update_all
 
     runtime = _runtime(hass)
     try:
@@ -3506,6 +3481,39 @@ async def ws_hacs_update_all(hass: HomeAssistant, connection, msg: dict) -> None
             runtime.audit,
             user_id=connection.user.id,
             owners=msg.get("owners"),
+            repository_ids=msg.get("repository_ids"),
+        )
+    except HacsBusy as err:
+        connection.send_error(msg["id"], "hacs_busy", str(err))
+        return
+    except HacsUnavailable as err:
+        connection.send_error(msg["id"], "hacs_unavailable", str(err))
+        return
+    connection.send_result(msg["id"], result)
+
+
+@require_owner
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "ha_soc/hacs/enable_update_entities",
+        vol.Optional("repository_ids"): vol.All(cv.ensure_list, [cv.string], vol.Length(max=200)),
+    }
+)
+@websocket_api.async_response
+async def ws_hacs_enable_update_entities(hass: HomeAssistant, connection, msg: dict) -> None:
+    """Clear disabled_by on the update entities of installed repositories.
+
+    Owner-only like the installs it unblocks: an enabled update entity is
+    what lets an install run at all.
+    """
+    from .hacs_updates import HacsUnavailable, async_enable_update_entities
+
+    runtime = _runtime(hass)
+    try:
+        result = await async_enable_update_entities(
+            hass,
+            runtime.audit,
+            user_id=connection.user.id,
             repository_ids=msg.get("repository_ids"),
         )
     except HacsUnavailable as err:
@@ -3526,5 +3534,7 @@ async def ws_hacs_set_owners(hass: HomeAssistant, connection, msg: dict) -> None
     from .hacs_updates import async_hacs_set_owners, async_hacs_status
 
     runtime = _runtime(hass)
-    await async_hacs_set_owners(runtime.store, msg["owners"])
+    await async_hacs_set_owners(
+        runtime.store, msg["owners"], runtime.audit, user_id=connection.user.id
+    )
     connection.send_result(msg["id"], await async_hacs_status(hass, runtime.store))
