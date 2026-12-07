@@ -19,6 +19,10 @@
   back to `root:ha_soc_snmp` before every start, rewrite and delete, which
   also lets a credential change or disable replace or remove them. A symlink
   or hard link found in the store is removed rather than chowned through.
+  An install already caught by this keeps a store that holds no user; the
+  supervisor now recognizes such a store, fetches the credentials from HA
+  SOC again and recreates the user on its first retry after the update, so
+  SNMP needs no manual re-enable.
 - The SNMP supervisor reports which check failed ("listener address
   192.0.2.10 is not assigned to any interface on this host", "snmpd failed to
   start on ...") instead of "configuration rejected", re-sends its status every

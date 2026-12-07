@@ -343,6 +343,15 @@ restart_from_disk() {
         APPLY_ERROR="the saved SNMP configuration is incomplete and will be fetched again"
         return 1
     fi
+    # Net-SNMP saves each localized user as a `usmUser` line (usm_save_user),
+    # and the store holds the `createUser` record until snmpd has consumed it.
+    # A store with neither is one snmpd rewrote while it could not read the
+    # previous one, as releases through 2026.12.06.3 left it after a restart:
+    # an agent started from it answers no credential, so fetch them again.
+    if ! grep -qE '^(usmUser|createUser) ' "${PERSIST_DIR}/snmpd.conf"; then
+        APPLY_ERROR="the saved SNMP store holds no SNMPv3 user and will be fetched again"
+        return 1
+    fi
     if ! start_agent; then
         APPLY_ERROR="snmpd failed to start on ${CURRENT_ADDRESS:-the saved address} port ${CURRENT_PORT:-161}"
         return 1

@@ -425,6 +425,9 @@ def test_persistent_store_is_reclaimed_before_every_start_and_delete() -> None:
     script = RUN_SCRIPT.read_text()
     for name in ("start_agent", "restart_from_disk", "clear_agent_files"):
         assert "reclaim_persistent_store" in _function_body(script, name), name
+    # A store snmpd rewrote without its user is not started from; the
+    # credentials are fetched again instead.
+    assert "grep -qE '^(usmUser|createUser) '" in _function_body(script, "restart_from_disk")
     entry = _function_body(script, "reclaim_entry")
     # Never chown through a link the daemon account could have planted.
     assert entry.index('[ -L "${path}" ]') < entry.index("chown")
