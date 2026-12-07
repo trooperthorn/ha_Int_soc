@@ -134,8 +134,13 @@ async def _get(hass: HomeAssistant, conn: _Conn, path: str, params: str = "") ->
         raise
     except asyncio.TimeoutError as err:
         raise TechnitiumError("Timed out reaching Technitium.") from err
+    except aiohttp.ClientResponseError as err:
+        # Never the exception's own text: aiohttp puts the request URL in it,
+        # and the token rides in that URL's query string. "from None" keeps
+        # it out of any logged traceback's cause chain as well.
+        raise TechnitiumError(f"Technitium returned HTTP {err.status}.") from None
     except aiohttp.ClientError as err:
-        raise TechnitiumError(f"Could not reach Technitium: {err}") from err
+        raise TechnitiumError(f"Could not reach Technitium ({type(err).__name__}).") from None
     except ValueError as err:
         raise TechnitiumError("Technitium returned an unexpected (non-JSON) response.") from err
 

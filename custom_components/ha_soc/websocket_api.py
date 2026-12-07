@@ -1063,22 +1063,48 @@ async def ws_vulns_scan_now(hass: HomeAssistant, connection, msg: dict) -> None:
     connection.send_result(msg["id"], {"findings": findings})
 
 
+# Upper bound on an analyst note; it is stored with the finding and audited.
+FINDING_NOTE_MAX = 2000
+
+
+def _finish_finding_status(runtime, connection, msg: dict, table: str, changed: dict | None) -> None:
+    """Answer a finding status change and audit it, like detection status.
+
+    Dismissing a scanner finding hides it from the panel, so who did it and
+    from what status is part of the record. An unknown id is an error, not
+    a silent success.
+    """
+    if changed is None:
+        connection.send_error(msg["id"], "not_found", "Finding not found")
+        return
+    detail: dict = {
+        "table": table,
+        "finding_id": msg["finding_id"],
+        "old_status": changed.get("old_status"),
+        "new_status": msg["status"],
+    }
+    if msg.get("note"):
+        detail["note"] = msg["note"]
+    runtime.audit.async_log("finding_status_changed", user_id=connection.user.id, detail=detail)
+    connection.send_result(msg["id"], {"ok": True})
+
+
 @require_soc_access
 @websocket_api.websocket_command(
     {
         vol.Required("type"): "ha_soc/vulns/set_status",
         vol.Required("finding_id"): str,
         vol.Required("status"): vol.In(["new", "confirmed", "dismissed", "resolved"]),
-        vol.Optional("note"): str,
+        vol.Optional("note"): vol.All(str, vol.Length(max=FINDING_NOTE_MAX)),
     }
 )
 @websocket_api.async_response
 async def ws_vulns_set_status(hass: HomeAssistant, connection, msg: dict) -> None:
     runtime = _runtime(hass)
-    await runtime.vulns.async_set_status(
+    changed = await runtime.vulns.async_set_status(
         msg["finding_id"], msg["status"], user_id=connection.user.id, note=msg.get("note")
     )
-    connection.send_result(msg["id"], {"ok": True})
+    _finish_finding_status(runtime, connection, msg, "vuln_findings", changed)
 
 
 @require_soc_access
@@ -1124,7 +1150,7 @@ async def ws_scanner_export(hass: HomeAssistant, connection, msg: dict) -> None:
         vol.Required("type"): "ha_soc/scanner/set_status",
         vol.Required("finding_id"): str,
         vol.Required("status"): vol.In(["new", "confirmed", "dismissed", "resolved"]),
-        vol.Optional("note"): str,
+        vol.Optional("note"): vol.All(str, vol.Length(max=FINDING_NOTE_MAX)),
     }
 )
 @websocket_api.async_response
@@ -1132,7 +1158,7 @@ async def ws_scanner_set_status(hass: HomeAssistant, connection, msg: dict) -> N
     from homeassistant.util import dt as dt_util
 
     runtime = _runtime(hass)
-    runtime.store.async_set_finding_status(
+    changed = runtime.store.async_set_finding_status(
         "scanner_findings",
         msg["finding_id"],
         msg["status"],
@@ -1140,7 +1166,7 @@ async def ws_scanner_set_status(hass: HomeAssistant, connection, msg: dict) -> N
         note=msg.get("note"),
         at=dt_util.utcnow().isoformat(),
     )
-    connection.send_result(msg["id"], {"ok": True})
+    _finish_finding_status(runtime, connection, msg, "scanner_findings", changed)
 
 
 @require_soc_access
@@ -1239,7 +1265,7 @@ async def ws_logs_container(hass: HomeAssistant, connection, msg: dict) -> None:
         vol.Required("type"): "ha_soc/misconfig/set_status",
         vol.Required("finding_id"): str,
         vol.Required("status"): vol.In(["new", "confirmed", "dismissed", "resolved"]),
-        vol.Optional("note"): str,
+        vol.Optional("note"): vol.All(str, vol.Length(max=FINDING_NOTE_MAX)),
     }
 )
 @websocket_api.async_response
@@ -1247,7 +1273,7 @@ async def ws_misconfig_set_status(hass: HomeAssistant, connection, msg: dict) ->
     from homeassistant.util import dt as dt_util
 
     runtime = _runtime(hass)
-    runtime.store.async_set_finding_status(
+    changed = runtime.store.async_set_finding_status(
         "misconfig_findings",
         msg["finding_id"],
         msg["status"],
@@ -1255,7 +1281,7 @@ async def ws_misconfig_set_status(hass: HomeAssistant, connection, msg: dict) ->
         note=msg.get("note"),
         at=dt_util.utcnow().isoformat(),
     )
-    connection.send_result(msg["id"], {"ok": True})
+    _finish_finding_status(runtime, connection, msg, "misconfig_findings", changed)
 
 
 @require_soc_access
@@ -2388,7 +2414,10 @@ async def ws_crash_forensics_collect_now(hass: HomeAssistant, connection, msg: d
     connection.send_result(msg["id"], result)
 
 
-@require_soc_access
+# Owner-only, regardless of access_level: every client's hostname, address
+# and MAC is the same map of the house that netscan/status and inventory/*
+# keep from non-owners (docs/security.md, "Inventory read by a non-owner").
+@require_owner
 @websocket_api.websocket_command({vol.Required("type"): "ha_soc/network/overview"})
 @websocket_api.async_response
 async def ws_network_overview(hass: HomeAssistant, connection, msg: dict) -> None:
@@ -2888,7 +2917,10 @@ async def ws_dashboards_write(hass: HomeAssistant, connection, msg: dict) -> Non
     connection.send_result(msg["id"], result)
 
 
-@require_soc_access
+# Owner-only, regardless of access_level: the baseline and snapshot carry
+# the gateway's firewall policies, zones and ACL rules, the same attack
+# surface map firewall status withholds from non-owners.
+@require_owner
 @websocket_api.websocket_command({vol.Required("type"): "ha_soc/unifi_ledger/get"})
 @websocket_api.async_response
 async def ws_unifi_ledger_get(hass: HomeAssistant, connection, msg: dict) -> None:

@@ -130,6 +130,23 @@ _RETENTION_INTERVAL = 3600.0
 # Block size when a query reads a day file from its end.
 _REVERSE_READ_BLOCK = 64 * 1024
 DROPPED_CATEGORY = "audit_records_dropped"
+# Failed logins are written one record each up to these limits per minute,
+# per source address and in total. Past them they are counted, and one
+# chained summary per window says how many and from where. An unauthenticated
+# flood therefore cannot write without bound and push older evidence out
+# through the size cap. The per-address limit stays well above any
+# brute-force threshold, so detection still sees every pattern it looks for.
+LOGIN_FAIL_SUPPRESSED_CATEGORY = "login_fail_suppressed"
+_LOGIN_FAIL_WINDOW_SECONDS = 60.0
+_LOGIN_FAIL_PER_IP_PER_WINDOW = 30
+_LOGIN_FAIL_TOTAL_PER_WINDOW = 300
+# Distinct addresses counted per window; past it every new one is suppressed.
+_LOGIN_FAIL_TRACKED_IPS = 4096
+# Addresses named in a suppression summary, most suppressed first.
+_LOGIN_FAIL_SUMMARY_TOP = 10
+# Written when the size cap, not age, removed day files that were still
+# inside the configured retention period; detections raise it as HIGH.
+CAP_EVICTED_CATEGORY = "audit_retention_cap_evicted"
 
 # Exact key match, case-insensitive, any depth: "token_id" stays visible, "token" does not.
 _REDACTED_SERVICE_DATA_KEYS = frozenset(
@@ -325,6 +342,7 @@ IMMEDIATE_FLUSH_CATEGORIES = frozenset(
         "unifi_baseline_accepted",
         "dashboard_file_denied",
         "detection_status_changed",
+        "finding_status_changed",
         "inventory_verdict_changed",
         "inventory_watch_changed",
         "probe_auth_rejected",
@@ -333,6 +351,8 @@ IMMEDIATE_FLUSH_CATEGORIES = frozenset(
         "external_audit_chain_break",
         "external_audit_rejected",
         "programming_session",
+        "login_fail_suppressed",
+        "audit_retention_cap_evicted",
     }
 )
 IMMEDIATE_FLUSH_PREFIXES = ("firewall_",)
@@ -472,6 +492,15 @@ class AuditLog:
         self._dropped_last_ts: str | None = None
         # time.monotonic() of the last logged flush traceback; executor-side only.
         self._last_flush_error_log: float | None = None
+        # Failed-login rate limiting; see LOGIN_FAIL_SUPPRESSED_CATEGORY.
+        self._login_fail_window_start: float | None = None
+        self._login_fail_total = 0
+        self._login_fail_by_ip: dict[str, int] = {}
+        self._login_fail_suppressed: dict[str, int] = {}
+        self._login_fail_suppressed_total = 0
+        # Set by the executor-side retention pass, read and cleared on the loop
+        # after the flush job returns: size-cap removals inside retention.
+        self._pending_cap_eviction: dict[str, Any] | None = None
         # When the last retention pass ran; None until the first one.
         self._last_retention: datetime | None = None
         # (directory, day, path) of the file the last append went to, so a flush does not
@@ -967,7 +996,51 @@ class AuditLog:
 
     def _on_failed_login(self, ip: str) -> None:
         """Runs on the event loop, scheduled via call_soon_threadsafe."""
-        self.async_log("login_fail", ip=ip)
+        self._close_login_fail_window(time.monotonic())
+        if self._login_fail_window_start is None:
+            self._login_fail_window_start = time.monotonic()
+        self._login_fail_total += 1
+        seen = self._login_fail_by_ip.get(ip)
+        if seen is None and len(self._login_fail_by_ip) >= _LOGIN_FAIL_TRACKED_IPS:
+            allowed = False
+        else:
+            seen = (seen or 0) + 1
+            self._login_fail_by_ip[ip] = seen
+            allowed = (
+                seen <= _LOGIN_FAIL_PER_IP_PER_WINDOW
+                and self._login_fail_total <= _LOGIN_FAIL_TOTAL_PER_WINDOW
+            )
+        if allowed:
+            self.async_log("login_fail", ip=ip)
+            return
+        self._login_fail_suppressed_total += 1
+        if ip in self._login_fail_suppressed or len(self._login_fail_suppressed) < _LOGIN_FAIL_TRACKED_IPS:
+            self._login_fail_suppressed[ip] = self._login_fail_suppressed.get(ip, 0) + 1
+
+    def _close_login_fail_window(self, now: float, *, force: bool = False) -> None:
+        """End a failed-login window that has run its length, writing one
+        chained summary if anything in it was suppressed."""
+        start = self._login_fail_window_start
+        if start is None or (not force and now - start < _LOGIN_FAIL_WINDOW_SECONDS):
+            return
+        if self._login_fail_suppressed_total:
+            top = sorted(self._login_fail_suppressed.items(), key=lambda item: (-item[1], item[0]))
+            self.async_log(
+                LOGIN_FAIL_SUPPRESSED_CATEGORY,
+                detail={
+                    "suppressed": self._login_fail_suppressed_total,
+                    "distinct_ips": len(self._login_fail_suppressed),
+                    "window_seconds": int(_LOGIN_FAIL_WINDOW_SECONDS),
+                    "per_ip_limit": _LOGIN_FAIL_PER_IP_PER_WINDOW,
+                    "total_limit": _LOGIN_FAIL_TOTAL_PER_WINDOW,
+                    "top_ips": [{"ip": ip, "count": count} for ip, count in top[:_LOGIN_FAIL_SUMMARY_TOP]],
+                },
+            )
+        self._login_fail_window_start = None
+        self._login_fail_total = 0
+        self._login_fail_by_ip = {}
+        self._login_fail_suppressed = {}
+        self._login_fail_suppressed_total = 0
 
     async def _async_poll_tokens(self, _now: Any = None) -> None:
         """Infer login_ok / token_created from refresh-token activity.
@@ -1164,6 +1237,9 @@ class AuditLog:
             self._dropped_last_ts = None
 
     async def _async_flush(self, _now: Any = None) -> None:
+        # The flush timer is what ends a failed-login window once the flood
+        # stops, so its summary does not wait for the next failure.
+        self._close_login_fail_window(time.monotonic())
         async with self._flush_lock:
             records = self._prepare_buffered()
             if not records:
@@ -1173,6 +1249,12 @@ class AuditLog:
                 self._sync_flush, records
             )
             written = records[:written_count]
+            evicted = self._pending_cap_eviction
+            if evicted is not None:
+                self._pending_cap_eviction = None
+                # Chained like any record, so the loss is part of the evidence
+                # rather than only a log line. Written on the next flush.
+                self.async_log(CAP_EVICTED_CATEGORY, detail=evicted)
             if not written:
                 return
             self._commit_written(written)
@@ -1690,6 +1772,7 @@ class AuditLog:
         max_bytes = self._store.settings["audit_max_bytes"]
         total_size = sum(entry[2] for entry in kept)
         # kept is oldest-first; never delete the last remaining file, even over the cap.
+        cap_evicted: list[tuple[date, int]] = []
         while total_size > max_bytes and len(kept) > 1:
             file_date, path, size = kept.pop(0)
             tail = self._sync_read_tail_seq_hash(path)
@@ -1704,6 +1787,25 @@ class AuditLog:
                 )
                 continue
             _note_deleted(file_date, tail)
+            # Everything kept is newer than the age cutoff, so this file was
+            # still inside the retention period the owner set.
+            cap_evicted.append((file_date, size))
+        if cap_evicted:
+            _LOGGER.warning(
+                "HA SOC audit log: the %d-byte size cap removed %d day file(s) still inside "
+                "the %d-day retention period",
+                max_bytes,
+                len(cap_evicted),
+                retention_days,
+            )
+            self._pending_cap_eviction = {
+                "files": len(cap_evicted),
+                "bytes": sum(size for _, size in cap_evicted),
+                "oldest_day": min(day for day, _ in cap_evicted).isoformat(),
+                "newest_day": max(day for day, _ in cap_evicted).isoformat(),
+                "max_bytes": max_bytes,
+                "retention_days": retention_days,
+            }
 
         if not deleted_any:
             return

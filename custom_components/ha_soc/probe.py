@@ -189,6 +189,9 @@ INGEST_SERVICE_SCHEMA = vol.Schema(
                                 str, vol.Length(max=SYSLOG_RECEIVER_MESSAGE_MAX)
                             ),
                             vol.Optional("raw"): bool,
+                            # The address the datagram came from; the
+                            # hostname above is only what the sender claims.
+                            vol.Optional("source_ip"): vol.Any(None, vol.All(str, vol.Length(max=45))),
                         }
                     )
                 ],
@@ -206,6 +209,7 @@ INGEST_SERVICE_SCHEMA = vol.Schema(
                 vol.Optional("port"): vol.Any(None, vol.All(vol.Coerce(int), vol.Range(min=1, max=65535))),
                 vol.Optional("entry_count"): vol.Any(None, vol.All(vol.Coerce(int), vol.Range(min=0))),
                 vol.Optional("last_received_at"): vol.Any(None, vol.All(str, vol.Length(max=64))),
+                vol.Optional("dropped"): vol.Any(None, vol.All(vol.Coerce(int), vol.Range(min=0))),
                 vol.Optional("error"): vol.Any(
                     None, vol.All(str, vol.Length(max=SYSLOG_RECEIVER_STATUS_ERROR_MAX))
                 ),

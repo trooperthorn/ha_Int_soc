@@ -46,6 +46,17 @@ interruptible_sleep() {
 
 ensure_probe_secret
 LAST_RESCAN_SEEN="$(cat "${LAST_RESCAN_FILE}" 2>/dev/null || echo "")"
+
+# netscan.py parses banners and certificates from LAN hosts, so it runs as
+# nobody: TCP connects, the interface ioctls and /proc/net/{arp,route} need
+# no privilege, and it writes no files. This loop stays root for the
+# last-rescan state file under /data.
+DROP_PRIVS=()
+if command -v s6-setuidgid >/dev/null 2>&1; then
+    DROP_PRIVS=(s6-setuidgid nobody)
+else
+    bashio::log.warning "s6-setuidgid not found; netscan is running as root this session instead of dropping to nobody."
+fi
 bashio::log.info "HA SOC Probe netscan poller starting; netscan remains off until owner-enabled."
 
 while true; do
@@ -72,7 +83,7 @@ while true; do
             trial_concurrency=$(printf '%s' "${response}" | jq -r '.service_response.max_concurrency // 32' 2>/dev/null || echo "32")
             bashio::log.info "Netscan: owner asked for a trial sweep of ${trial_network}."
             if ! SUPERVISOR_TOKEN="${SUPERVISOR_TOKEN}" PROBE_SECRET="${PROBE_SECRET}" \
-                python3 /usr/lib/ha_soc/netscan.py \
+                ${DROP_PRIVS[@]+"${DROP_PRIVS[@]}"} python3 /usr/lib/ha_soc/netscan.py \
                     --ports "${trial_ports}" \
                     --max-concurrency "${trial_concurrency}" \
                     --ingest-url "${INGEST_URL}" \
@@ -117,7 +128,7 @@ while true; do
                 network_args=(--extra-networks "${extra_networks}")
             fi
             if ! SUPERVISOR_TOKEN="${SUPERVISOR_TOKEN}" PROBE_SECRET="${PROBE_SECRET}" \
-                python3 /usr/lib/ha_soc/netscan.py \
+                ${DROP_PRIVS[@]+"${DROP_PRIVS[@]}"} python3 /usr/lib/ha_soc/netscan.py \
                     --ports "${port_list}" \
                     --max-concurrency "${max_concurrency}" \
                     --ingest-url "${INGEST_URL}" \
