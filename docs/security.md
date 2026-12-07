@@ -18,6 +18,7 @@ Above that baseline sit two owner-only tiers. `@require_owner` refuses a non-own
 | Every firewall command, status included (D-4) | A firewall change can end with the platform unreachable, and reading the ruleset maps the attack surface, so no account but the owner may even look (see `THREAT-MODEL.md`, "Firewall control access gating"). | Enforced |
 | `watchdog/set` | Enforcement controls: a bad threshold auto-restarts add-ons and a hard cap changes host containers. | Enforced |
 | `entity_remap/apply`, `permissions/sidebar/push` (D-23) | Both rewrite configuration or per-user policy, the same takeover surface D-4 closes. Finding references stays open to admins. | Enforced |
+| `network/overview`, `unifi_ledger/get` (security review 2026-12) | The overview lists every UniFi client and device with hostname, address and MAC; the ledger carries the gateway's firewall policies, zones and ACL rules. That is the map of the house netscan status and `inventory/*` already keep from non-owners, read from the controller instead of the Probe. A non-owner admin's panel shows the refusal in those two cards. | Enforced |
 
 The second tier is conditional, applied inside the handlers via `_async_target_is_admin`: `users/update`, `users/deactivate`, `users/delete`, `users/revoke_token`, and `users/revoke_all_sessions` become owner-only whenever the target is an admin-group user (the owner or a `GROUP_ID_ADMIN` member), resolved server-side from `hass.auth`. An admin who can cut off other admins through HA SOC can take the platform over; a non-owner admin keeps those commands for non-admin targets, so the admins tier still means routine user management. `users/update` is included because the general endpoint must not demote, deactivate, or rewrite the owner or another administrator. `users/create` and `users/update` are also owner-only whenever the request would put a user into the admin group (`group_ids` containing `GROUP_ID_ADMIN`), so a non-owner administrator cannot create or promote another administrator. The check never trusts anything the client sent beyond the user id, and it looks at group membership rather than `User.is_admin`, because `is_admin` is False for a deactivated admin-group user, exactly the account this gate still protects. An unknown id returns False so the command's own not-found handling answers, disclosing nothing beyond the id's absence (D-23 option (a)). `ws_users_update` also refuses `is_active: False` for the owner even when the owner asks, because core's dedicated deactivate path protects the owner but `async_update_user` accepts `is_active` directly.
 
@@ -256,8 +257,29 @@ the WSL test harness) and once duplicated in the Probe's
 access to the Core add-on's Python package; the two are kept in sync by
 hand and this duplication is a known maintenance cost.
 
-Flood protection mirrors netscan's precedent (payload-shape bounding, not
-rate-limiting): the Probe buffers received entries in a bounded in-memory
+The listener binds as root, because the owner may choose a port below 1024,
+and becomes `nobody` before the first datagram is parsed: it binds the
+socket itself, drops privileges, and only then hands the socket to asyncio,
+whose reader would otherwise be registered before the endpoint call returns.
+Datagrams that arrive in between wait in the kernel buffer. A later change of port or a re-enable needs root again,
+so the process exits cleanly instead and s6 starts it afresh. Datagrams are
+cut to `DATAGRAM_MAX` (8 KiB) before decoding, and the structured-data walk
+is linear in the line, so no single datagram costs more than a short one.
+
+Each sender address has a token bucket (`SOURCE_RATE_PER_SECOND`, burst
+`SOURCE_BURST`, at most `SOURCES_MAX` addresses tracked), so one chatty or
+hostile host cannot push every other sender's entries out of the buffer
+before Core drains it. Entries refused by the bucket or pushed out of the
+full buffer are counted and reported to Core as `dropped` in the receiver
+status. Each entry carries `source_ip`, the address the datagram came from,
+beside the `hostname` the sender claims. Both fields are only sent when the
+integration's poll response lists them in `accepts`, so an older integration
+whose schema rejects unknown keys keeps working. Residual: UDP source
+addresses can be forged on the LAN, so a host that forges many addresses
+still gets many buckets. A source allowlist for the receiver is backlog.
+
+Beyond that, flood protection mirrors netscan's precedent (payload-shape
+bounding): the Probe buffers received entries in a bounded in-memory
 deque (`BUFFER_MAX`, drop-oldest on overflow) between "received over UDP"
 and its next periodic batch POST to Core, since Core is only pushed to every
 `BATCH_INTERVAL_SECONDS`, not continuously; `INGEST_SERVICE_SCHEMA`'s
@@ -365,6 +387,23 @@ Completeness, not just consistency: the walk can reach a clean end even if the n
 Trade-off of the head rebuild: before the rebuild existed, hash-consistent records appended past `chain_head.json` made verification fail because the final `prev_hash` differed from the head hash. Now, after a restart, such records are absorbed into the head when the head loaded cleanly and the records continue exactly from it, and the only trace is an `audit_head_rebuilt` event (CEF severity 5) that records the old and new seq. This is needed so a crash between the fsynced append and the head write does not reuse sequence numbers. It means an attacker with write access who appends correctly chained records is detected only through that event, which is consistent with the limit stated above that same-access attackers can rewrite the chain.
 
 Wipe and rollback detection: after every successful flush the head is mirrored into the general store (`audit_head`), a separate file an attacker would have to falsify consistently. Only a successful flush advances the mirror. At startup an on-disk head that is absent or behind the mirror means the directory was wiped, replaced, or rolled back. The response is threefold: an `audit_chain_reset` record carrying both heads is written as the first record of the continued chain with the mirror's hash as its `prev_hash`, numbered `mirror_seq + 1`, so the discontinuity is itself chained; a Repairs issue is raised so a human sees it; and `chain_head.json` keeps a persistent reset marker. An on-disk head ahead of the mirror is normal: the mirror's save is debounced, so a crash can lose its last update while the head was written synchronously. While the marker exists, `async_verify_chain` reports `chain_reset` both when the store mirror is ahead of the on-disk head (wiped and not yet restarted) and while the head file carries the marker; the continued chain is still re-verified record by record, but `ok` would falsely claim an unbroken history, so until the marker ages out the honest answer is "reset, then clean" (work item 1.5). The Repairs issue is ERROR, not CRITICAL, because the chain has been continued and new records are being written; it means "evidence was destroyed and you must know", it is not fixable because nothing restores deleted records, and the operator's action is to investigate who could reach `.storage/`.
+
+Failed-login flood: `login_fail` records come from http.ban warnings, which
+an unauthenticated client can produce at will. Each is written as its own
+record up to 30 per source address and 300 in total per minute; past that
+they are counted, and when the minute ends one chained `login_fail_suppressed`
+record gives the count, the number of distinct addresses and the ten
+busiest. The per-address limit is well above any brute-force threshold, so
+the detection rules still see every pattern they look for. Without the
+limit, a flood could write without bound and the size cap would push older
+records, possibly the evidence of an earlier compromise, out of the log.
+
+Size-cap eviction: `audit_max_bytes` can remove day files that are younger
+than `audit_retention_days`. Retention then moves the anchor forward and
+verification still reports `ok`, so the loss would otherwise be silent. Any
+such removal writes a chained `audit_retention_cap_evicted` record (files,
+bytes, oldest and newest day, the cap and the retention period), and the
+`audit_cap_eviction` detection raises it as HIGH, one per day.
 
 File modes: the directory is 0o700 and every file in it is opened through `os.open` with 0o600, so no other uid can read the log; `makedirs`' mode is subject to umask and ignored for an existing directory, so the explicit chmod is what guarantees 0o700, and a plain `open()` would create files at the umask's 0o644. Files a pre-1.1 build left wider are tightened once at startup (work item 1.1).
 

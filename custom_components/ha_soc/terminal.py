@@ -26,7 +26,7 @@ import re
 import secrets as secrets_module
 from collections import OrderedDict
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Callable
 
 import aiohttp
@@ -72,6 +72,13 @@ AUDIT_CATEGORY_EXPORT = "terminal_export"
 # browser said it hashed, which Core cannot check.
 HASH_SOURCE_SERVER = "server"
 HASH_SOURCE_CLIENT = "client_asserted"
+
+# The id the run CGI gives a one-shot command: its UTC start time, "-run-",
+# and four random bytes in hex (ha_soc_terminal/rootfs/www/cgi-bin/run).
+_SESSION_ID_RE = re.compile(r"(?P<ts>\d{8}T\d{6}Z)-run-[0-9a-f]{8}")
+# How far around the id's start time the audit query looks for the run
+# record: the run's own timeout, the HTTP pad, and a minute of clock slack.
+_RUN_AUDIT_WINDOW = timedelta(seconds=RUN_MAX_TIMEOUT_SECONDS + RUN_HTTP_TIMEOUT_PAD_SECONDS + 60)
 
 EXPORT_KINDS = (
     "copy_screen",
@@ -674,6 +681,11 @@ class TerminalSessions:
         }
         if data is not None:
             raw = str(data.get("stdout", "")).encode("utf-8")
+            run_id = data.get("id")
+            if isinstance(run_id, str) and _SESSION_ID_RE.fullmatch(run_id):
+                # Lets a later transcript download be checked against this
+                # chained hash, which the app's root shell cannot rewrite.
+                detail["session_id"] = run_id
             detail["exit_code"] = data.get("exit_code")
             detail["bytes"] = len(raw)
             # Computed here over the exact bytes received; the app's own hash
@@ -689,6 +701,37 @@ class TerminalSessions:
             detail["exit_code"] = None
             detail["error"] = error
         self._audit.async_log(AUDIT_CATEGORY_RUN, user_id=user_id, detail=detail, flush=True)
+
+    async def _audited_run_sha256(self, session_id: str) -> str | None:
+        """The sha256 Core chained for a one-shot run when it completed, if any.
+
+        Only run ids carry their start time, which bounds the audit query to a
+        few minutes of records. Interactive sessions return None: Core relays
+        their bytes but the app's ``script`` log is not byte-identical to the
+        relayed stream, so there is no Core-side hash to compare against.
+        """
+        match = _SESSION_ID_RE.fullmatch(session_id)
+        if match is None:
+            return None
+        try:
+            started = datetime.strptime(match["ts"], "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC)
+        except ValueError:
+            return None
+        records = await self._audit.async_query(
+            since=started - timedelta(minutes=1),
+            until=started + _RUN_AUDIT_WINDOW,
+            category=AUDIT_CATEGORY_RUN,
+            limit=500,
+        )
+        for record in records:
+            detail = record.get("detail")
+            if isinstance(detail, dict) and detail.get("session_id") == session_id:
+                # The app's hash of the file, as Core received and chained it
+                # at run time. Core's own hash is over the JSON-decoded text,
+                # which differs from the file when the output is not UTF-8.
+                recorded = detail.get("app_sha256")
+                return recorded.lower() if isinstance(recorded, str) else None
+        return None
 
     async def async_transcript(
         self, *, user_id: str, session_id: str, allow_any: bool = False
@@ -726,6 +769,29 @@ class TerminalSessions:
         digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
         if expected_sha256 and not hmac.compare_digest(expected_sha256, digest):
             raise TerminalError(ERR_TRANSCRIPT_HASH_MISMATCH, "The transcript's hash did not match what the app recorded")
+        # The app's index lives in a directory its root shell can write, so a
+        # match above only shows the file and the index agree. For a one-shot
+        # run Core chained the file's hash when the run completed; compare
+        # against that record, which the shell cannot reach.
+        audited_sha256 = await self._audited_run_sha256(session_id)
+        if audited_sha256 is not None and not hmac.compare_digest(audited_sha256, digest):
+            self._audit.async_log(
+                AUDIT_CATEGORY_EXPORT,
+                user_id=user_id,
+                detail={
+                    "kind": "download_transcript",
+                    "session_id": session_id,
+                    "outcome": "hash_mismatch",
+                    "sha256": digest,
+                    "audited_sha256": audited_sha256,
+                    "hash_source": HASH_SOURCE_SERVER,
+                },
+                flush=True,
+            )
+            raise TerminalError(
+                ERR_TRANSCRIPT_HASH_MISMATCH,
+                "The run output changed after Home Assistant recorded it",
+            )
         byte_count = len(text.encode("utf-8"))
         self._audit.async_log(
             AUDIT_CATEGORY_EXPORT,

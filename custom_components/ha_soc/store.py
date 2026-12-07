@@ -660,16 +660,19 @@ class HaSocData:
 
     def async_set_finding_status(
         self, table: str, finding_id: str, status: str, *, by_user_id: str | None, note: str | None, at: str
-    ) -> None:
+    ) -> dict[str, Any] | None:
+        """Set a finding's status; returns ``{"old_status": ...}`` or None for an unknown id."""
         finding = self._findings_table(table).get(finding_id)
         if finding is None:
-            return
+            return None
+        old_status = finding.get("status")
         finding["status"] = status
         finding["status_by"] = by_user_id
         finding["status_at"] = at
         if note is not None:
             finding["note"] = note
         self.async_schedule_save()
+        return {"old_status": old_status}
 
     def async_upsert_detection(self, detection_id: str, detection: dict[str, Any]) -> None:
         """Insert or replace a detection row, preserving analyst state.
