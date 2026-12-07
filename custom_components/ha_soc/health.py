@@ -2149,27 +2149,141 @@ class IntegrationHealth:
         return self._async_finalize_check("notify_coverage_gaps", finalize_items)
 
     async def _check_broken_entity_references(self) -> list[dict]:
-        """check="broken_entity_references"; one aggregated finding from entity_remap.py's single-pass scan."""
-        from .entity_remap import async_scan_broken_references
+        """Three checks from entity_remap.py's one-pass scan, each resolved on its own.
 
-        broken = await async_scan_broken_references(self.hass)
-        if not broken:
-            return self._async_finalize_check("broken_entity_references", [])
-
-        finding = _new_finding(
-            "misconfig:broken_entity_references", "broken_entity_references", SEVERITY_LOW,
-            title="Automations, scripts, or scenes reference entities that no longer exist",
-            summary=(
-                f"{len(broken)} entity_id(s) are referenced by an automation, script, "
-                "scene, or helper but don't correspond to any known entity — most often "
-                "left behind after a device was replaced or an entity was renamed. Fix "
-                "them from the HA SOC Entity ReMap tab."
-            ),
-            detail=_capped_detail("broken", broken),
+        check="broken_entity_references" (LOW, one aggregated finding):
+        automations, scripts, scenes and modeled helper fields.
+        check="integration_entity_references" (MEDIUM, one aggregated finding):
+        values in another integration's config entry data or options, the
+        references that silently broke keymaster and ventilation_assistant.
+        check="storage_entity_references" (one finding per storage source):
+        HIGH when an enabled item of a security-relevant source (an Alarmo
+        sensor) is dead, otherwise MEDIUM; a configured source whose storage
+        could not be read is an INFO could_not_evaluate finding, never silence.
+        """
+        from .entity_remap import (
+            REFERENCE_KIND_INTEGRATION,
+            REFERENCE_KIND_STORAGE,
+            STATUS_DISABLED,
+            async_scan_entity_references,
         )
-        return self._async_finalize_check(
-            "broken_entity_references",
-            [(finding, GENERIC_ISSUE_TRANSLATION_KEY, {
+
+        scan = await async_scan_entity_references(self.hass)
+
+        def _subset(kinds: set[str], domain: str | None = None) -> list[dict]:
+            out: list[dict] = []
+            for item in scan["broken"]:
+                by = [
+                    ref for ref in item["referenced_by"]
+                    if ref["kind"] in kinds and (domain is None or ref.get("domain") == domain)
+                ]
+                if by:
+                    out.append({**item, "referenced_by": by})
+            return out
+
+        def _counts(items: list[dict]) -> str:
+            disabled = sum(1 for item in items if item["status"] == STATUS_DISABLED)
+            return f"{len(items) - disabled} missing, {disabled} disabled"
+
+        def _item(finding: dict) -> tuple[dict, str, dict[str, str]]:
+            return (finding, GENERIC_ISSUE_TRANSLATION_KEY, {
                 "title": finding["title"], "summary": finding["summary"],
-            })],
+            })
+
+        results: list[dict] = []
+
+        structured = _subset({"automation", "script", "scene", "helper"})
+        structured_items = []
+        if structured:
+            structured_items.append(_item(_new_finding(
+                "misconfig:broken_entity_references", "broken_entity_references", SEVERITY_LOW,
+                title="Automations, scripts, or scenes reference missing or disabled entities",
+                summary=(
+                    f"{len(structured)} entity_id(s) ({_counts(structured)}) are referenced by "
+                    "an automation, script, scene, or helper but have no state, most often "
+                    "left behind after a device was replaced or an entity was renamed or "
+                    "disabled. Fix them from the HA SOC Entity ReMap tab."
+                ),
+                detail=_capped_detail("broken", structured),
+            )))
+        results.extend(self._async_finalize_check("broken_entity_references", structured_items))
+
+        integration = _subset({REFERENCE_KIND_INTEGRATION})
+        integration_items = []
+        if integration:
+            integration_items.append(_item(_new_finding(
+                "misconfig:integration_entity_references", "integration_entity_references",
+                SEVERITY_MEDIUM,
+                title="Integrations are configured with missing or disabled entities",
+                summary=(
+                    f"{len(integration)} entity_id(s) ({_counts(integration)}) are stored in "
+                    "another integration's own configuration (config entry data or options), "
+                    "so that integration keeps running against an entity with no state and "
+                    "nothing else reports it. Matched by value shape: a value that parses as "
+                    "an entity_id of a known domain. Review each in the Entity ReMap tab, "
+                    "then reconfigure the integration or rewrite the location there."
+                ),
+                detail=_capped_detail("broken", integration),
+            )))
+        results.extend(
+            self._async_finalize_check("integration_entity_references", integration_items)
         )
+
+        storage_items = []
+        for source in scan["storage_sources"]:
+            domain, name = source["domain"], source["name"]
+            if not source["readable"]:
+                finding = _new_finding(
+                    f"misconfig:storage_entity_references:{domain}:could_not_evaluate",
+                    "storage_entity_references", SEVERITY_INFO,
+                    title=f"{name}: entity references could not be checked",
+                    summary=(
+                        f"{name} is configured but its storage could not be read "
+                        f"({source['error']}), so its entity references were not checked this "
+                        "pass. Absence of a finding for it is not an all-clear."
+                    ),
+                    detail={"domain": domain, "error": source["error"], "could_not_evaluate": True},
+                )
+                storage_items.append(_item(finding))
+                continue
+            broken = _subset({REFERENCE_KIND_STORAGE}, domain)
+            if not broken:
+                continue
+            active_dead = any(
+                ref.get("active") for item in broken for ref in item["referenced_by"]
+            )
+            dead_groups = [g["name"] for g in source["groups"] if g["active"] and not g["usable"]]
+            severity = (
+                SEVERITY_HIGH if active_dead and source["security_relevant"] else SEVERITY_MEDIUM
+            )
+            summary = (
+                f"{len(broken)} entity_id(s) ({_counts(broken)}) that {name} keeps in its own "
+                f"storage have no state, so {name} cannot act on them."
+            )
+            if dead_groups:
+                summary += (
+                    " No enabled sensor still resolves in: "
+                    + ", ".join(dead_groups)
+                    + ", so nothing there can trigger."
+                )
+            summary += (
+                f" Edit them in {name}'s own panel; the Entity ReMap tab shows each location."
+            )
+            if not source["version_verified"]:
+                summary += (
+                    f" Storage version {source['storage_version']} has not been verified "
+                    "against this reader."
+                )
+            detail = _capped_detail("broken", broken)
+            detail["groups"] = source["groups"]
+            detail["storage_version"] = source["storage_version"]
+            detail["version_verified"] = source["version_verified"]
+            storage_items.append(_item(_new_finding(
+                f"misconfig:storage_entity_references:{domain}", "storage_entity_references",
+                severity,
+                title=f"{name} uses missing or disabled entities",
+                summary=summary,
+                detail=detail,
+            )))
+        results.extend(self._async_finalize_check("storage_entity_references", storage_items))
+        return results

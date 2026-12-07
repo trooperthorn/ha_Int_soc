@@ -6,15 +6,21 @@ import type { LayoutSection } from "../customize";
 import { SortState, sortRows, sortableTh } from "../sortable";
 import {
   BrokenEntityReference,
+  DisablePrecheckResult,
   EntityRegistryEntry,
   EntityRemapApplyResult,
+  EntityRemapLocation,
   EntityRemapReferenceItem,
   EntityRemapReport,
+  EntryReferenceRewriteResult,
+  StorageSourceNotRead,
   applyEntityRemap,
+  disablePrecheck,
   fetchAccessInfo,
-  fetchBrokenEntityReferences,
+  fetchEntityReferenceScan,
   fetchEntityRegistry,
   findEntityRemapReferences,
+  rewriteEntryReference,
 } from "../data/ha-soc-ws";
 
 const KIND_LABELS: Record<string, string> = {
@@ -23,6 +29,8 @@ const KIND_LABELS: Record<string, string> = {
   scene: "Scenes",
   dashboard: "Views (dashboards)",
   helper: "Helpers",
+  integration: "Integration configuration (rewrite per location)",
+  storage: "Integration storage (edit in that integration)",
   other: "Other (review manually)",
 };
 
@@ -57,11 +65,24 @@ export class HaSocEntityRemapView extends HaSocCustomizableView {
   @state() private _brokenSort: SortState | null = null;
   // Apply is owner-only server-side (find references is admin); false by default and on a failed lookup, fail closed.
   @state() private _isOwner = false;
+  // Configured storage sources (Alarmo) the last sweep could not read; shown so an empty table is not an all-clear.
+  @state() private _sourcesNotRead: StorageSourceNotRead[] = [];
+  // Per-location rewrites of another integration's config entry carry their own acknowledgment, covering one rewrite.
+  @state() private _entryAck = false;
+  // "<entry_id>|<location label>" of the rewrite in flight, so only that button shows progress.
+  @state() private _rewriting: string | null = null;
+  @state() private _rewriteResult: EntryReferenceRewriteResult | null = null;
+  @state() private _rewriteError: string | null = null;
+  @state() private _precheckInput = "";
+  @state() private _precheck: DisablePrecheckResult | null = null;
+  @state() private _prechecking = false;
+  @state() private _precheckError: string | null = null;
 
   private static readonly BROKEN_SORT: Record<string, (b: BrokenEntityReference) => unknown> = {
     entity_id: (b) => b.entity_id,
     // Sort on the first referrer's name, which the cell leads with.
     referenced_by: (b) => b.referenced_by[0]?.name ?? null,
+    status: (b) => b.status ?? null,
   };
   // Constrain replacement suggestions to the Old entity's domain.
   @state() private _filterSameType = true;
@@ -75,13 +96,14 @@ export class HaSocEntityRemapView extends HaSocCustomizableView {
     this._brokenLoading = true;
     this._brokenError = null;
     try {
-      const [entities, broken, access] = await Promise.all([
+      const [entities, scan, access] = await Promise.all([
         fetchEntityRegistry(this.hass),
-        fetchBrokenEntityReferences(this.hass),
+        fetchEntityReferenceScan(this.hass),
         fetchAccessInfo(this.hass).catch(() => ({ is_owner: false })),
       ]);
       this._entities = entities;
-      this._broken = broken;
+      this._broken = scan.broken;
+      this._sourcesNotRead = scan.sources_not_read ?? [];
       this._isOwner = !!access.is_owner;
     } catch (err: any) {
       this._brokenError = err?.message ?? String(err);
@@ -96,11 +118,19 @@ export class HaSocEntityRemapView extends HaSocCustomizableView {
     return name ? `${name} (${entityId})` : entityId;
   }
 
+  private async _refreshBroken() {
+    const scan = await fetchEntityReferenceScan(this.hass);
+    this._broken = scan.broken;
+    this._sourcesNotRead = scan.sources_not_read ?? [];
+  }
+
   private async _onFind() {
     if (!this._oldEntityId) return;
     this._finding = true;
     this._applyResult = null;
     this._applyError = null;
+    this._rewriteResult = null;
+    this._rewriteError = null;
     try {
       this._report = await findEntityRemapReferences(this.hass, this._oldEntityId);
       this._brokenFilter = this._oldEntityId;
@@ -167,7 +197,7 @@ export class HaSocEntityRemapView extends HaSocCustomizableView {
       this._backupAck = false;
       // _onFind() clears _applyResult, so refresh first and set the result last.
       await this._onFind();
-      this._broken = await fetchBrokenEntityReferences(this.hass);
+      await this._refreshBroken();
       this._applyResult = result;
     } catch (err: any) {
       // Surface the server's own rejection instead of swallowing it.
@@ -177,8 +207,75 @@ export class HaSocEntityRemapView extends HaSocCustomizableView {
     }
   }
 
-  private _renderKind(kind: string, items: EntityRemapReferenceItem[]) {
-    if (!items.length) return nothing;
+  // One location of another integration's config entry; the server re-derives the location before writing.
+  private async _onRewrite(item: EntityRemapReferenceItem, location: EntityRemapLocation) {
+    if (!location.path || !this._newEntityId || !this._entryAck) return;
+    this._rewriting = `${item.id}|${location.label}`;
+    this._rewriteError = null;
+    this._rewriteResult = null;
+    try {
+      const result = await rewriteEntryReference(
+        this.hass,
+        item.id,
+        location.path,
+        this._oldEntityId,
+        this._newEntityId,
+        this._entryAck
+      );
+      // The acknowledgment covered this one rewrite.
+      this._entryAck = false;
+      // _onFind() clears the rewrite result, so refresh first and set the result last.
+      await this._onFind();
+      await this._refreshBroken();
+      this._rewriteResult = result;
+    } catch (err: any) {
+      this._rewriteError = err?.message ?? err?.code ?? "Rewriting the reference failed.";
+    } finally {
+      this._rewriting = null;
+    }
+  }
+
+  private _renderLocations(item: EntityRemapReferenceItem) {
+    if (!item.locations?.length) return nothing;
+    const canRewrite =
+      this._isOwner &&
+      item.kind === "integration" &&
+      !!this._newEntityId &&
+      this._newEntityId !== this._oldEntityId &&
+      this._domainOf(this._newEntityId) === this._domainOf(this._oldEntityId) &&
+      this._entryAck;
+    return html`
+      <div style="margin-top:4px;">
+        ${item.locations.map(
+          (location) => html`
+            <div style="display:flex;align-items:center;gap:8px;font-size:12px;margin-top:2px;">
+              <code>${location.label}</code>
+              ${location.active === false
+                ? html`<span class="muted">(switched off in ${item.name})</span>`
+                : nothing}
+              ${item.kind === "integration" && this._isOwner && location.rewritable && location.path
+                ? html`
+                    <button
+                      class="ha-btn"
+                      ?disabled=${!canRewrite || this._rewriting !== null}
+                      title=${canRewrite
+                        ? `Rewrite this one location to ${this._newEntityId}`
+                        : "Pick a replacement of the same domain and acknowledge the backup below first"}
+                      @click=${() => this._onRewrite(item, location)}
+                    >
+                      ${this._rewriting === `${item.id}|${location.label}` ? "Rewriting…" : "Rewrite"}
+                    </button>
+                  `
+                : nothing}
+            </div>
+          `
+        )}
+      </div>
+    `;
+  }
+
+  private _renderKind(kind: string, items: EntityRemapReferenceItem[] | undefined) {
+    if (!items?.length) return nothing;
     return html`
       <div style="margin-bottom:12px;">
         <div style="font-size:12px;font-weight:600;color:var(--secondary-text-color);margin-bottom:4px;">
@@ -189,10 +286,15 @@ export class HaSocEntityRemapView extends HaSocCustomizableView {
             ${items.map(
               (item) => html`
                 <tr>
-                  <td>${item.name}</td>
+                  <td>
+                    ${item.name}${item.entry_disabled
+                      ? html` <span class="muted" style="font-size:12px;">(entry disabled)</span>`
+                      : nothing}
+                    ${this._renderLocations(item)}
+                  </td>
                   <td>
                     <span class="tag ${item.editable ? "enforced" : "cosmetic"}">
-                      ${item.editable ? "will fix" : "manual review"}
+                      ${item.editable ? "will fix" : item.rewritable ? "per location" : "manual review"}
                     </span>
                   </td>
                   <td class="muted" style="font-size:12px;">${item.reason ?? ""}</td>
@@ -203,6 +305,38 @@ export class HaSocEntityRemapView extends HaSocCustomizableView {
         </table>
       </div>
     `;
+  }
+
+  private _renderSourcesNotRead(sources: StorageSourceNotRead[] | undefined) {
+    if (!sources?.length) return nothing;
+    return html`
+      <p style="font-size:12.5px;color:var(--warning-color,#ffa600);">
+        ${sources.map(
+          (source) => html`${source.name}'s storage could not be read (${source.error ?? "unknown reason"}). `
+        )}
+        This result does not cover it.
+      </p>
+    `;
+  }
+
+  private _brokenStatus(b: BrokenEntityReference): string {
+    if (b.status === "disabled") return b.disabled_by ? `disabled (by ${b.disabled_by})` : "disabled";
+    return b.status ?? "missing";
+  }
+
+  private async _onPrecheck() {
+    const ids = [...new Set(this._precheckInput.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean))];
+    if (!ids.length) return;
+    this._prechecking = true;
+    this._precheckError = null;
+    try {
+      this._precheck = await disablePrecheck(this.hass, ids);
+    } catch (err: any) {
+      this._precheck = null;
+      this._precheckError = err?.message ?? err?.code ?? "The pre-check failed.";
+    } finally {
+      this._prechecking = false;
+    }
   }
 
   render() {
@@ -231,7 +365,10 @@ export class HaSocEntityRemapView extends HaSocCustomizableView {
           A reference that only exists inside a template (<code>{{ states('...') }}</code>)
           is never rewritten automatically — it's flagged for you to fix by hand instead,
           since a text rewrite there risks corrupting the template or missing a dynamic
-          reference.
+          reference. References stored in another integration's own configuration (a lock
+          manager's lock, a ventilation controller's source sensors) are listed with each
+          location; Apply never touches them, and the owner can rewrite them one location at a
+          time. References in Alarmo's storage are listed for you to change in Alarmo itself.
         </p>
 
         <div class="toolbar" style="align-items:flex-end;">
@@ -292,16 +429,66 @@ export class HaSocEntityRemapView extends HaSocCustomizableView {
                   ? html`<div class="empty">No references to ${report.entity_id} found anywhere.</div>`
                   : html`
                       <p class="muted" style="font-size:12.5px;">
-                        ${report.total_count} reference(s) found — ${report.editable_count} can be fixed
-                        automatically, the rest need a manual look.
+                        ${report.total_count} reference(s) found: ${report.editable_count} can be fixed
+                        automatically by Apply${report.rewritable_count
+                          ? `, ${report.rewritable_count} sit in another integration's configuration
+                            and can be rewritten one location at a time`
+                          : ""}, the rest need a manual look.
                       </p>
                       ${this._renderKind("automation", report.automation)}
                       ${this._renderKind("script", report.script)}
                       ${this._renderKind("scene", report.scene)}
                       ${this._renderKind("dashboard", report.dashboard)}
                       ${this._renderKind("helper", report.helper)}
+                      ${this._renderKind("integration", report.integration)}
+                      ${this._renderKind("storage", report.storage)}
                       ${this._renderKind("other", report.other)}
                     `}
+                ${this._renderSourcesNotRead(report.sources_not_read)}
+                ${this._isOwner && report.rewritable_count
+                  ? html`
+                      <!-- The server refuses a per-location rewrite without backup_acknowledged.
+                           Apply never touches these: another integration's configuration is its own,
+                           so each location is a separate, explicit decision. -->
+                      <label
+                        style="display:flex;align-items:flex-start;gap:8px;font-size:12.5px;margin-top:12px;cursor:pointer;"
+                      >
+                        <input
+                          type="checkbox"
+                          style="margin-top:2px;"
+                          .checked=${this._entryAck}
+                          @change=${(e: Event) => (this._entryAck = (e.target as HTMLInputElement).checked)}
+                        />
+                        <span>
+                          For the next per-location Rewrite: I understand that it changes one value in
+                          another integration's stored configuration, that the replacement must be an
+                          enabled entity of the same domain, that a JSON record of the old and new value
+                          (and nothing else from that entry) is written under
+                          <code>.storage/ha_soc_remap/</code> (kept for 30 days) first, and that the
+                          integration is reloaded right after.
+                        </span>
+                      </label>
+                    `
+                  : nothing}
+                ${this._rewriteError
+                  ? html`<p style="color:var(--error-color,#db4437);font-size:12.5px;margin-top:10px;">
+                      Rewrite failed: ${this._rewriteError}
+                    </p>`
+                  : nothing}
+                ${this._rewriteResult
+                  ? html`
+                      <div class="card" style="margin-top:12px;background:rgba(67,160,71,0.08);">
+                        <strong>Rewritten.</strong>
+                        ${this._rewriteResult.title} (${this._rewriteResult.domain}),
+                        <code>${this._rewriteResult.location}</code>:
+                        ${this._rewriteResult.old_entity_id} to ${this._rewriteResult.new_entity_id}.
+                        ${this._rewriteResult.reload_scheduled ? "The integration is reloading." : ""}
+                        <div class="muted" style="font-size:12px;margin-top:6px;">
+                          Record written before the rewrite: <code>${this._rewriteResult.backup}</code>
+                        </div>
+                      </div>
+                    `
+                  : nothing}
                 ${!this._isOwner
                   ? html`
                       <!-- Applying is owner-only server-side (D-23), so a non-owner
@@ -368,7 +555,7 @@ export class HaSocEntityRemapView extends HaSocCustomizableView {
           ? html`
               <div class="card" style="margin-top:12px;background:rgba(67,160,71,0.08);">
                 <strong>Applied.</strong> ${Object.entries(this._applyResult.fixed)
-                  .filter(([, count]) => count > 0)
+                  .filter(([, count]) => (count ?? 0) > 0)
                   .map(([kind, count]) => `${count} ${KIND_LABELS[kind] ?? kind}`)
                   .join(", ") || "Nothing needed changing."}
                 ${this._applyResult.errors.length
@@ -399,11 +586,16 @@ export class HaSocEntityRemapView extends HaSocCustomizableView {
             : nothing})
         </h3>
         <p class="muted" style="margin-top:-8px;font-size:12.5px;">
-          A proactive sweep of every automation, script, scene, and structured helper —
-          any entity_id they reference that doesn't correspond to a known entity right now.
-          Dashboards aren't swept here (there's no equivalent core-provided index to walk
-          cheaply); use the search above for a specific entity_id to also cover those.
+          A proactive sweep of every automation, script, scene, structured helper, other
+          integration's stored configuration (config entry data and options), and known
+          integration storage (Alarmo's sensors, sensor groups and automations): any entity_id
+          they reference that is missing, or disabled and so has no state. In another
+          integration's configuration a value counts when it parses as an entity_id of a known
+          domain and does not name a service; credential fields are never read. Dashboards
+          aren't swept here (there's no equivalent core-provided index to walk cheaply); use the
+          search above for a specific entity_id to also cover those.
         </p>
+        ${this._renderSourcesNotRead(this._sourcesNotRead)}
         ${this._brokenFilter
           ? html`
               <div class="toolbar" style="margin-bottom:8px;">
@@ -432,6 +624,7 @@ export class HaSocEntityRemapView extends HaSocCustomizableView {
                   <thead>
                     <tr>
                       ${sortableTh("Entity ID", "entity_id", this._brokenSort, (n) => (this._brokenSort = n))}
+                      ${sortableTh("Status", "status", this._brokenSort, (n) => (this._brokenSort = n))}
                       ${sortableTh("Referenced by", "referenced_by", this._brokenSort, (n) => (this._brokenSort = n))}
                       <th></th>
                     </tr>
@@ -448,8 +641,18 @@ export class HaSocEntityRemapView extends HaSocCustomizableView {
                               >${b.entity_id}</code
                             >
                           </td>
+                          <td>
+                            <span class="tag cosmetic">${this._brokenStatus(b)}</span>
+                          </td>
                           <td class="muted" style="font-size:12px;">
-                            ${b.referenced_by.map((r) => `${r.name} (${r.kind})`).join(", ")}
+                            ${b.referenced_by
+                              .map(
+                                (r) =>
+                                  `${r.name} (${r.kind}${r.location ? `: ${r.location}` : ""}${
+                                    r.active === false ? ", switched off" : ""
+                                  })`
+                              )
+                              .join(", ")}
                           </td>
                           <td>
                             <button class="ha-btn" @click=${() => this._onFixBroken(b.entity_id)}>Fix…</button>
@@ -460,6 +663,76 @@ export class HaSocEntityRemapView extends HaSocCustomizableView {
                   </tbody>
                 </table>
               `}
+      </div>
+        `,
+      },
+      {
+        id: "disable_precheck",
+        title: "Check before disabling",
+        render: () => html`
+      <div class="card">
+        <h3>Check before disabling</h3>
+        <p class="muted" style="margin-top:-8px;font-size:12.5px;">
+          Disabling an entity, or a bulk disable, leaves every reference to it pointing at an
+          entity with no state. Paste the entity_ids you plan to disable (comma, space or
+          newline separated, up to 500) to see what still uses each one, across everything the
+          search above covers, dashboards, other integrations' configuration and Alarmo
+          included. Nothing is changed. Scripts can call
+          <code>ha_soc/entity_remap/disable_precheck</code> for the same answer.
+        </p>
+        <textarea
+          style="width:100%;min-height:64px;font-family:monospace;font-size:12px;"
+          placeholder="binary_sensor.front_door, sensor.old_outdoor_temperature"
+          .value=${this._precheckInput}
+          @input=${(e: Event) => (this._precheckInput = (e.target as HTMLTextAreaElement).value)}
+        ></textarea>
+        <div class="toolbar" style="margin-top:8px;">
+          <button
+            class="ha-btn"
+            ?disabled=${this._prechecking || !this._precheckInput.trim()}
+            @click=${() => this._onPrecheck()}
+          >
+            ${this._prechecking ? "Checking…" : "Check references"}
+          </button>
+        </div>
+        ${this._precheckError
+          ? html`<p style="color:var(--error-color,#db4437);font-size:12.5px;">${this._precheckError}</p>`
+          : nothing}
+        ${this._precheck
+          ? html`
+              <p class="muted" style="font-size:12.5px;">
+                ${this._precheck.referenced_count} of ${this._precheck.entities.length} still referenced.
+              </p>
+              ${this._renderSourcesNotRead(this._precheck.sources_not_read)}
+              <table>
+                <thead>
+                  <tr><th>Entity ID</th><th>Registry</th><th>Still used by</th></tr>
+                </thead>
+                <tbody>
+                  ${this._precheck.entities.map(
+                    (entity) => html`
+                      <tr>
+                        <td><code>${entity.entity_id}</code></td>
+                        <td class="muted" style="font-size:12px;">
+                          ${entity.registry_status.replace(/_/g, " ")}${entity.disabled_by
+                            ? ` (by ${entity.disabled_by})`
+                            : ""}
+                        </td>
+                        <td style="font-size:12px;">
+                          ${entity.referenced
+                            ? html`
+                                <span class="tag cosmetic">still referenced</span>
+                                <div class="muted" style="margin-top:4px;">${entity.warning}</div>
+                              `
+                            : html`<span class="tag enforced">no references found</span>`}
+                        </td>
+                      </tr>
+                    `
+                  )}
+                </tbody>
+              </table>
+            `
+          : nothing}
       </div>
         `,
       },

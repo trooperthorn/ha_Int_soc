@@ -340,6 +340,8 @@ def async_register_websocket_api(hass: HomeAssistant) -> None:
         ws_entity_remap_find_references,
         ws_entity_remap_apply,
         ws_entity_remap_broken_references,
+        ws_entity_remap_disable_precheck,
+        ws_entity_remap_rewrite_entry_reference,
         ws_security_health_list,
         ws_firewall_status,
         ws_netscan_status,
@@ -1440,10 +1442,66 @@ async def ws_entity_remap_apply(hass: HomeAssistant, connection, msg: dict) -> N
 @websocket_api.websocket_command({vol.Required("type"): "ha_soc/entity_remap/broken_references"})
 @websocket_api.async_response
 async def ws_entity_remap_broken_references(hass: HomeAssistant, connection, msg: dict) -> None:
-    from .entity_remap import async_scan_broken_references
+    from .entity_remap import async_scan_entity_references
 
-    broken = await async_scan_broken_references(hass)
-    connection.send_result(msg["id"], {"broken": broken})
+    connection.send_result(msg["id"], await async_scan_entity_references(hass))
+
+
+# Read-only, so the admins tier: it tells whoever is about to disable entities what still uses them.
+@require_soc_access
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "ha_soc/entity_remap/disable_precheck",
+        vol.Required("entity_ids"): vol.All(
+            cv.ensure_list, [cv.entity_id], vol.Length(min=1, max=500)
+        ),
+    }
+)
+@websocket_api.async_response
+async def ws_entity_remap_disable_precheck(hass: HomeAssistant, connection, msg: dict) -> None:
+    from .entity_remap import async_disable_precheck
+
+    connection.send_result(msg["id"], await async_disable_precheck(hass, msg["entity_ids"]))
+
+
+# Owner-only, like apply: it rewrites another integration's configuration, one location per call.
+@require_owner
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "ha_soc/entity_remap/rewrite_entry_reference",
+        vol.Required("entry_id"): str,
+        # Validated again server-side: it must be a location the walker reports for old_entity_id.
+        vol.Required("path"): vol.All([vol.Any(str, int)], vol.Length(min=2, max=33)),
+        vol.Required("old_entity_id"): cv.entity_id,
+        vol.Required("new_entity_id"): cv.entity_id,
+        vol.Required("backup_acknowledged"): bool,
+    }
+)
+@websocket_api.async_response
+async def ws_entity_remap_rewrite_entry_reference(
+    hass: HomeAssistant, connection, msg: dict
+) -> None:
+    from .entity_remap import EntryRewriteError, async_rewrite_entry_reference
+
+    runtime = _runtime(hass)
+    try:
+        result = await async_rewrite_entry_reference(
+            hass,
+            msg["entry_id"],
+            msg["path"],
+            msg["old_entity_id"],
+            msg["new_entity_id"],
+            backup_acknowledged=msg["backup_acknowledged"],
+        )
+    except EntryRewriteError as err:
+        connection.send_error(msg["id"], err.code, str(err))
+        return
+    runtime.audit.async_log(
+        "soc_config_change",
+        user_id=connection.user.id,
+        detail={"action": "entity_remap_entry_reference_rewritten", **result},
+    )
+    connection.send_result(msg["id"], result)
 
 
 @require_soc_access

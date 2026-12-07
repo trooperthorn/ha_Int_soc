@@ -2,12 +2,16 @@
 
 Structured references in automations, scripts, scenes, storage dashboards,
 and config-entry helpers are rewritten in place; template references are
-detect-only. Nothing here renames an entity in the registry. Scope,
-limits, and safety rails are in docs/design.md and docs/decisions.md.
+detect-only. References kept in another integration's own config entry are
+detected and rewritten only one location at a time on explicit request;
+references in integration storage (Alarmo) are detect-only. Nothing here
+renames an entity in the registry. Scope, limits, and safety rails are in
+docs/design.md and docs/decisions.md.
 """
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import logging
 import os
@@ -19,10 +23,17 @@ from datetime import datetime, timedelta, timezone
 from itertools import chain
 from typing import Any
 
-from homeassistant.core import HomeAssistant
+from homeassistant.config_entries import SOURCE_IGNORE
+from homeassistant.const import BASE_PLATFORMS
+from homeassistant.core import HomeAssistant, split_entity_id
 import homeassistant.util.dt as dt_util
 from homeassistant.util.yaml import dump as yaml_dump, load_yaml, parse_yaml
 
+from .integration_refs import (
+    StorageScan,
+    async_read_storage_references,
+    entry_entity_references,
+)
 from .peripherals import iter_locator_strings
 from .store import HaSocData
 
@@ -159,6 +170,19 @@ REFERENCE_KIND_SCENE = "scene"
 REFERENCE_KIND_DASHBOARD = "dashboard"
 REFERENCE_KIND_HELPER = "helper"
 REFERENCE_KIND_OTHER = "other"
+REFERENCE_KIND_INTEGRATION = "integration"
+REFERENCE_KIND_STORAGE = "storage"
+
+# Why a referenced entity no longer resolves. A disabled entity keeps its
+# registry entry but has no state, so whatever reads it sees nothing.
+STATUS_MISSING = "missing"
+STATUS_DISABLED = "disabled"
+
+INTEGRATION_REFERENCE_REASON = (
+    "Stored in this integration's own configuration (config entry data or options). "
+    "Apply never rewrites it; rewrite it one location at a time below, or reconfigure "
+    "the integration."
+)
 
 # Field names verified against each domain's const.py/config_flow.py in the installed core.
 _HELPER_SCALAR_FIELDS: dict[str, list[str]] = {
@@ -464,13 +488,27 @@ def _iter_dashboards(hass: HomeAssistant):
         yield url_path, config, config.mode == MODE_STORAGE
 
 
-async def _find_dashboard_refs(hass: HomeAssistant, entity_id: str) -> list[dict[str, Any]]:
-    items: list[dict[str, Any]] = []
+async def _load_dashboards(hass: HomeAssistant) -> list[tuple[str | None, Any, bool]]:
+    """Every dashboard's config, loaded once: (url_path, config, is_storage)."""
+    loaded_dashboards: list[tuple[str | None, Any, bool]] = []
     for url_path, config, is_storage in _iter_dashboards(hass):
         try:
             loaded = await config.async_load(False)
         except Exception:  # noqa: BLE001 - a dashboard that fails to load isn't this module's problem
             continue
+        loaded_dashboards.append((url_path, loaded, is_storage))
+    return loaded_dashboards
+
+
+async def _find_dashboard_refs(hass: HomeAssistant, entity_id: str) -> list[dict[str, Any]]:
+    return _dashboard_items(await _load_dashboards(hass), entity_id)
+
+
+def _dashboard_items(
+    dashboards: list[tuple[str | None, Any, bool]], entity_id: str
+) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    for url_path, loaded, is_storage in dashboards:
         value_hit = _contains_exact_value(loaded, entity_id)
         key_hit = _contains_exact_key(loaded, entity_id)
         if not value_hit and not key_hit:
@@ -537,7 +575,33 @@ async def _apply_dashboard_fix(
     return count
 
 
+def _modeled_helper_keys(domain: str) -> frozenset[str]:
+    """The top-level fields the bulk apply already rewrites for this domain."""
+    return frozenset(_HELPER_SCALAR_FIELDS.get(domain, [])) | frozenset(
+        _HELPER_LIST_FIELDS.get(domain, [])
+    )
+
+
+def _integration_item(entry: Any, locations: list[dict[str, Any]]) -> dict[str, Any]:
+    """A reference in another integration's config entry: reported, never bulk-applied."""
+    return {
+        "kind": REFERENCE_KIND_INTEGRATION,
+        "id": entry.entry_id,
+        "name": f"{entry.title} ({entry.domain})",
+        "domain": entry.domain,
+        "editable": False,
+        "rewritable": any(location["rewritable"] for location in locations),
+        "reason": INTEGRATION_REFERENCE_REASON,
+        "template_only": False,
+        "locations": locations,
+        "entry_disabled": entry.disabled_by is not None,
+    }
+
+
 def _find_helper_refs(hass: HomeAssistant, entity_id: str) -> list[dict[str, Any]]:
+    """Config-entry references: modeled helper fields (bulk-applied), exact
+    values anywhere else in data or options (per-location opt-in), and the
+    locator-key substring fallback (detect-only)."""
     items: list[dict[str, Any]] = []
     for entry in hass.config_entries.async_entries():
         matched = False
@@ -562,6 +626,16 @@ def _find_helper_refs(hass: HomeAssistant, entity_id: str) -> list[dict[str, Any
                     "template_only": False,
                 }
             )
+
+        # Exact values outside the modeled fields; credential-shaped keys are never read.
+        locations = [
+            ref.as_dict()
+            for ref in entry_entity_references(entry, skip_keys=_modeled_helper_keys(entry.domain))
+            if ref.entity_id == entity_id
+        ]
+        if locations:
+            items.append(_integration_item(entry, locations))
+        if matched or locations:
             continue
 
         # Allowlisted detect-only fallback: only INTEGRATION_LOCATOR_KEYS are read, never credentials.
@@ -665,6 +739,39 @@ async def _load_flat_file_ids(hass: HomeAssistant, path: str, *, key_based: bool
     return {item.get(CONF_ID) for item in data if isinstance(item, dict) and item.get(CONF_ID)}
 
 
+def _storage_items(scans: list[StorageScan], entity_id: str) -> list[dict[str, Any]]:
+    """References kept in integration storage (Alarmo); always detect-only."""
+    items: list[dict[str, Any]] = []
+    for scan in scans:
+        locations = [
+            {"label": ref.location, "rewritable": False, "active": ref.active}
+            for ref in scan.references
+            if ref.entity_id == entity_id
+        ]
+        if not locations:
+            continue
+        items.append(
+            {
+                "kind": REFERENCE_KIND_STORAGE,
+                "id": scan.domain,
+                "name": scan.name,
+                "domain": scan.domain,
+                "editable": False,
+                "rewritable": False,
+                "reason": scan.edit_hint,
+                "template_only": False,
+                "locations": locations,
+            }
+        )
+    return items
+
+
+def _sources_not_read(scans: list[StorageScan]) -> list[dict[str, Any]]:
+    """Configured storage sources this pass could not read; a result that
+    omits them must say so rather than imply an all-clear."""
+    return [scan.not_read_summary() for scan in scans if not scan.readable]
+
+
 def _mark_manual_for_taint(items: list[dict[str, Any]]) -> None:
     """Every item from a tainted YAML file becomes detect-only with the one prescribed reason."""
     for item in items:
@@ -713,8 +820,10 @@ async def async_find_references(hass: HomeAssistant, entity_id: str) -> dict[str
         _mark_manual_for_taint(scenes)
     dashboards = await _find_dashboard_refs(hass, entity_id)
     helpers = _find_helper_refs(hass, entity_id)
+    storage_scans = await async_read_storage_references(hass)
+    storage = _storage_items(storage_scans, entity_id)
 
-    all_items = automations + scripts + scenes + dashboards + helpers
+    all_items = automations + scripts + scenes + dashboards + helpers + storage
     editable_count = sum(1 for item in all_items if item["editable"])
     return {
         "entity_id": entity_id,
@@ -723,9 +832,13 @@ async def async_find_references(hass: HomeAssistant, entity_id: str) -> dict[str
         "scene": scenes,
         "dashboard": dashboards,
         "helper": [i for i in helpers if i["kind"] == REFERENCE_KIND_HELPER],
+        "integration": [i for i in helpers if i["kind"] == REFERENCE_KIND_INTEGRATION],
+        "storage": storage,
         "other": [i for i in helpers if i["kind"] == REFERENCE_KIND_OTHER],
         "total_count": len(all_items),
         "editable_count": editable_count,
+        "rewritable_count": sum(1 for item in all_items if item.get("rewritable")),
+        "sources_not_read": _sources_not_read(storage_scans),
         "paths": {
             "automation": AUTOMATION_CONFIG_PATH,
             "script": SCRIPT_CONFIG_PATH,
@@ -853,18 +966,82 @@ async def async_apply_remap(
     }
 
 
-async def async_scan_broken_references(hass: HomeAssistant) -> list[dict[str, Any]]:
-    """Spook-inspired proactive scan: every entity_id referenced by an
-    automation, script, scene, or structured helper field that does not
-    correspond to any currently known entity. One linear pass; Lovelace
-    dashboards are deliberately not walked here.
+class _EntityLookup:
+    """Whether an entity_id still resolves, built once per pass.
+
+    Missing: neither in the registry nor in the state machine. Disabled: a
+    registry entry with ``disabled_by`` set, which has no state, so a
+    reference to it is as dead as a missing one. ``domains`` are the entity
+    domains a value must carry before the config-entry walk treats it as a
+    reference: core's entity platforms plus every domain that has an entity
+    on this instance.
     """
-    known = set(hass.states.async_entity_ids())
-    from homeassistant.helpers import entity_registry as er
 
-    known |= set(er.async_get(hass).entities)
+    def __init__(self, hass: HomeAssistant) -> None:
+        from homeassistant.helpers import entity_registry as er
 
-    broken: dict[str, list[dict[str, str]]] = {}
+        self._states = set(hass.states.async_entity_ids())
+        self._registry = er.async_get(hass).entities
+        self.domains: set[str] = set(BASE_PLATFORMS)
+        self.domains.update(split_entity_id(entity_id)[0] for entity_id in self._states)
+        self.domains.update(entry.domain for entry in self._registry.values())
+
+    def status(self, entity_id: str) -> tuple[str | None, str | None]:
+        """(status, disabled_by); status is None when the entity resolves."""
+        entry = self._registry.get(entity_id)
+        if entry is not None:
+            if entry.disabled_by is not None:
+                return STATUS_DISABLED, str(entry.disabled_by)
+            return None, None
+        if entity_id in self._states:
+            return None, None
+        return STATUS_MISSING, None
+
+
+def _storage_source_summary(scan: StorageScan, lookup: _EntityLookup) -> dict[str, Any]:
+    """Per-source result, with per-group counts for grouped items (Alarmo areas):
+    how many enabled sensors each group has and how many still resolve."""
+    groups: dict[str, dict[str, Any]] = {}
+    for ref in scan.references:
+        if ref.group is None or not ref.active:
+            continue
+        group = groups.setdefault(ref.group, {"name": ref.group, "active": 0, "usable": 0})
+        group["active"] += 1
+        if lookup.status(ref.entity_id)[0] is None:
+            group["usable"] += 1
+    return {
+        "domain": scan.domain,
+        "name": scan.name,
+        "readable": scan.readable,
+        "security_relevant": scan.security_relevant,
+        "error": scan.error,
+        "storage_version": scan.storage_version,
+        "version_verified": scan.version_verified,
+        "reference_count": len(scan.references),
+        "groups": sorted(groups.values(), key=lambda group: group["name"]),
+    }
+
+
+async def async_scan_entity_references(hass: HomeAssistant) -> dict[str, Any]:
+    """Spook-inspired proactive scan, one linear pass.
+
+    Every entity_id referenced by an automation, script, scene, modeled helper
+    field, another integration's config entry, or a known integration storage
+    source, that is missing or disabled. Lovelace dashboards are deliberately
+    not walked here. The config-entry walk skips disabled and ignored entries
+    (nothing is running there) and any value that names a registered service
+    (``notify.mobile_app_x`` is a service, not a dead entity).
+
+    Returns ``broken`` (each with ``status`` and ``disabled_by``),
+    ``sources_not_read`` (configured storage sources this pass could not
+    read) and ``storage_sources`` (per-source and per-group counts).
+    """
+    lookup = _EntityLookup(hass)
+    broken: dict[str, list[dict[str, Any]]] = {}
+
+    def _note(entity_id: str, referenced_by: dict[str, Any]) -> None:
+        if lookup.status(entity_id)[0] is not None:
+            broken.setdefault(entity_id, []).append(referenced_by)
 
     from homeassistant.components.automation import DATA_COMPONENT as AUTOMATION_DATA
 
@@ -872,10 +1049,7 @@ async def async_scan_broken_references(hass: HomeAssistant) -> list[dict[str, An
     if automation_component is not None:
         for entity in automation_component.entities:
             for ref in entity.referenced_entities:
-                if ref not in known:
-                    broken.setdefault(ref, []).append(
-                        {"kind": REFERENCE_KIND_AUTOMATION, "name": entity.name or entity.entity_id}
-                    )
+                _note(ref, {"kind": REFERENCE_KIND_AUTOMATION, "name": entity.name or entity.entity_id})
 
     from homeassistant.components.script import DOMAIN as SCRIPT_DOMAIN
 
@@ -883,10 +1057,7 @@ async def async_scan_broken_references(hass: HomeAssistant) -> list[dict[str, An
     if script_component is not None:
         for entity in script_component.entities:
             for ref in entity.referenced_entities:
-                if ref not in known:
-                    broken.setdefault(ref, []).append(
-                        {"kind": REFERENCE_KIND_SCRIPT, "name": entity.name or entity.entity_id}
-                    )
+                _note(ref, {"kind": REFERENCE_KIND_SCRIPT, "name": entity.name or entity.entity_id})
 
     from homeassistant.components.homeassistant.scene import DATA_PLATFORM as SCENE_PLATFORM
 
@@ -895,10 +1066,7 @@ async def async_scan_broken_references(hass: HomeAssistant) -> list[dict[str, An
         for entity in scene_platform.entities.values():
             states = getattr(entity.scene_config, "states", None) or {}
             for ref in states:
-                if ref not in known:
-                    broken.setdefault(ref, []).append(
-                        {"kind": REFERENCE_KIND_SCENE, "name": entity.name or entity.entity_id}
-                    )
+                _note(ref, {"kind": REFERENCE_KIND_SCENE, "name": entity.name or entity.entity_id})
 
     for entry in hass.config_entries.async_entries():
         # Fields may live in options or data; the set de-duplicates a value present in both.
@@ -913,10 +1081,262 @@ async def async_scan_broken_references(hass: HomeAssistant) -> list[dict[str, An
                     if isinstance(value, str) and value:
                         refs.add(value)
         for ref in sorted(refs):
-            if ref not in known:
-                broken.setdefault(ref, []).append({"kind": REFERENCE_KIND_HELPER, "name": entry.title})
+            _note(ref, {"kind": REFERENCE_KIND_HELPER, "name": entry.title})
 
-    return [
-        {"entity_id": entity_id, "referenced_by": referenced_by}
-        for entity_id, referenced_by in sorted(broken.items())
-    ]
+        if entry.disabled_by is not None or entry.source == SOURCE_IGNORE:
+            continue
+        for entry_ref in entry_entity_references(
+            entry, skip_keys=_modeled_helper_keys(entry.domain)
+        ):
+            domain, object_id = split_entity_id(entry_ref.entity_id)
+            if domain not in lookup.domains or hass.services.has_service(domain, object_id):
+                continue
+            _note(
+                entry_ref.entity_id,
+                {
+                    "kind": REFERENCE_KIND_INTEGRATION,
+                    "name": f"{entry.title} ({entry.domain})",
+                    "entry_id": entry.entry_id,
+                    "domain": entry.domain,
+                    "location": entry_ref.location,
+                },
+            )
+
+    storage_scans = await async_read_storage_references(hass)
+    for scan in storage_scans:
+        for storage_ref in scan.references:
+            _note(
+                storage_ref.entity_id,
+                {
+                    "kind": REFERENCE_KIND_STORAGE,
+                    "name": scan.name,
+                    "domain": scan.domain,
+                    "location": storage_ref.location,
+                    "active": storage_ref.active,
+                },
+            )
+
+    items: list[dict[str, Any]] = []
+    for entity_id, referenced_by in sorted(broken.items()):
+        status, disabled_by = lookup.status(entity_id)
+        items.append(
+            {
+                "entity_id": entity_id,
+                "status": status,
+                "disabled_by": disabled_by,
+                "referenced_by": referenced_by,
+            }
+        )
+    return {
+        "broken": items,
+        "sources_not_read": _sources_not_read(storage_scans),
+        "storage_sources": [_storage_source_summary(scan, lookup) for scan in storage_scans],
+    }
+
+
+async def async_scan_broken_references(hass: HomeAssistant) -> list[dict[str, Any]]:
+    """The ``broken`` list of async_scan_entity_references, for callers that
+    need only the references."""
+    return (await async_scan_entity_references(hass))["broken"]
+
+
+# Disable pre-check ----------------------------------------------------------
+
+DISABLE_PRECHECK_MAX_ENTITIES = 500
+
+
+def _precheck_reference(item: dict[str, Any]) -> dict[str, Any]:
+    """The part of a find-references item a pre-check caller needs."""
+    out: dict[str, Any] = {
+        "kind": item["kind"],
+        "name": item["name"],
+        "template_only": bool(item.get("template_only")),
+    }
+    if item.get("locations"):
+        out["locations"] = [location["label"] for location in item["locations"]]
+        if any(location.get("active") for location in item["locations"]):
+            out["active"] = True
+    return out
+
+
+def _precheck_warning(entity_id: str, references: list[dict[str, Any]]) -> str | None:
+    if not references:
+        return None
+    names = ", ".join(f"{ref['name']} ({ref['kind']})" for ref in references)
+    warning = (
+        f"{entity_id} is still referenced in {len(references)} place(s): {names}. "
+        "Disabling it leaves each of them pointing at an entity with no state."
+    )
+    if any(ref["kind"] == REFERENCE_KIND_STORAGE and ref.get("active") for ref in references):
+        warning += (
+            " It is used by an enabled item in an integration's own storage (for example "
+            "an Alarmo sensor), and an entity with no state cannot trigger it."
+        )
+    return warning
+
+
+async def async_disable_precheck(hass: HomeAssistant, entity_ids: list[str]) -> dict[str, Any]:
+    """What still references each entity_id, before anyone disables it.
+
+    Read-only. Covers every place the find-references preview covers,
+    dashboards and integration storage included. Dashboards and storage are
+    read once for the whole list; automations, scripts and scenes are
+    in-memory lookups. ``referenced`` is the answer to "is it safe to
+    disable"; ``warning`` is a sentence a script can print as-is.
+    """
+    from homeassistant.helpers import entity_registry as er
+
+    registry = er.async_get(hass)
+    dashboards = await _load_dashboards(hass)
+    storage_scans = await async_read_storage_references(hass)
+
+    results: list[dict[str, Any]] = []
+    for entity_id in dict.fromkeys(entity_ids):
+        found = (
+            _find_automation_refs(hass, entity_id, set())
+            + _find_script_refs(hass, entity_id, set())
+            + _find_scene_refs(hass, entity_id, set())
+            + _dashboard_items(dashboards, entity_id)
+            + _find_helper_refs(hass, entity_id)
+            + _storage_items(storage_scans, entity_id)
+        )
+        references = [_precheck_reference(item) for item in found]
+        entry = registry.async_get(entity_id)
+        if entry is None:
+            registry_status = "not_in_registry"
+        elif entry.disabled_by is not None:
+            registry_status = "disabled"
+        else:
+            registry_status = "enabled"
+        results.append(
+            {
+                "entity_id": entity_id,
+                "registry_status": registry_status,
+                "disabled_by": str(entry.disabled_by) if entry and entry.disabled_by else None,
+                "referenced": bool(references),
+                "reference_count": len(references),
+                "references": references,
+                "warning": _precheck_warning(entity_id, references),
+            }
+        )
+    return {
+        "entities": results,
+        "referenced_count": sum(1 for result in results if result["referenced"]),
+        "sources_not_read": _sources_not_read(storage_scans),
+    }
+
+
+# Per-location rewrite of another integration's config entry ---------------
+
+
+class EntryRewriteError(Exception):
+    """A refused per-location rewrite; ``code`` is the WebSocket error code."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+def _set_at_path(mapping: dict[str, Any], path: list[str | int], value: str) -> None:
+    target: Any = mapping
+    for part in path[:-1]:
+        target = target[part]
+    target[path[-1]] = value
+
+
+async def async_rewrite_entry_reference(
+    hass: HomeAssistant,
+    entry_id: str,
+    path: list[str | int],
+    old_id: str,
+    new_id: str,
+    *,
+    backup_acknowledged: bool,
+) -> dict[str, Any]:
+    """Rewrite one entity_id at one location of another integration's config entry.
+
+    Opt-in and per item, never part of async_apply_remap: another
+    integration's configuration is its own, so the operator picks each
+    location. The location must be one the read-side walker itself reports
+    for ``old_id`` right now, so a credential-shaped key, a dictionary-key
+    position, a modeled helper field (the bulk apply owns those) or a stale
+    preview cannot be written. The replacement must exist, be enabled, and
+    share the old entity's domain, because an integration's field expects
+    one kind of entity. Before the update, a JSON record of the one changed
+    value (never the entry's other data, which may hold credentials) is
+    written to REMAP_BACKUP_DIR. A loaded or failed entry is reloaded.
+    """
+    if not backup_acknowledged:
+        raise EntryRewriteError(
+            "backup_not_acknowledged", "Acknowledge the backup before rewriting a reference."
+        )
+    if old_id == new_id:
+        raise EntryRewriteError("same_entity", "Old and replacement entity are the same.")
+    if split_entity_id(old_id)[0] != split_entity_id(new_id)[0]:
+        raise EntryRewriteError(
+            "domain_mismatch",
+            "The replacement must be the same kind of entity (same domain) as the old one.",
+        )
+    status, _disabled_by = _EntityLookup(hass).status(new_id)
+    if status == STATUS_MISSING:
+        raise EntryRewriteError("replacement_missing", f"{new_id} does not exist.")
+    if status == STATUS_DISABLED:
+        raise EntryRewriteError(
+            "replacement_disabled", f"{new_id} is disabled; enable it before pointing anything at it."
+        )
+
+    entry = hass.config_entries.async_get_entry(entry_id)
+    if entry is None:
+        raise EntryRewriteError("entry_not_found", "That config entry no longer exists.")
+
+    wanted = tuple(path)
+    match = next(
+        (
+            ref
+            for ref in entry_entity_references(entry, skip_keys=_modeled_helper_keys(entry.domain))
+            if ref.path == wanted and ref.entity_id == old_id and not ref.in_key
+        ),
+        None,
+    )
+    if match is None:
+        raise EntryRewriteError(
+            "location_not_found",
+            f"{old_id} is not stored at that location of this entry now; search again.",
+        )
+
+    section = str(match.path[0])
+    updated = copy.deepcopy(dict(getattr(entry, section) or {}))
+    _set_at_path(updated, list(match.path[1:]), new_id)
+
+    await hass.async_add_executor_job(_prune_backups_sync, hass.config.path(REMAP_BACKUP_DIR))
+    stamp = dt_util.utcnow().strftime("%Y%m%dT%H%M%S%f")[:-3]
+    backup_path = await hass.async_add_executor_job(
+        _write_json_backup_sync,
+        hass.config.path(REMAP_BACKUP_DIR),
+        f"{entry.entry_id}-ref",
+        stamp,
+        {
+            "entry_id": entry.entry_id,
+            "domain": entry.domain,
+            "title": entry.title,
+            "path": list(match.path),
+            "location": match.location,
+            "previous_value": old_id,
+            "new_value": new_id,
+        },
+    )
+
+    hass.config_entries.async_update_entry(entry, **{section: updated})
+    reloaded = entry.disabled_by is None
+    if reloaded:
+        hass.config_entries.async_schedule_reload(entry.entry_id)
+    return {
+        "entry_id": entry.entry_id,
+        "domain": entry.domain,
+        "title": entry.title,
+        "location": match.location,
+        "old_entity_id": old_id,
+        "new_entity_id": new_id,
+        "backup": backup_path,
+        "reload_scheduled": reloaded,
+    }
