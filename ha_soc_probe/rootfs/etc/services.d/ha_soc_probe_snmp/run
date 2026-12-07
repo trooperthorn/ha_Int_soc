@@ -1,21 +1,51 @@
 #!/usr/bin/with-contenv bashio
 # Optional Net-SNMP supervisor; configuration arrives only from the owner-only HA SOC settings service (SNMPv3 USM AuthPriv only).
+# bashio turns errexit on. This supervisor owns a long-lived snmpd and handles every
+# failure itself, because exiting on one failed command would orphan that snmpd.
+set +e
 set -uo pipefail
+# Every file this supervisor creates (state, PID file, configuration) starts private.
+umask 077
 
 STATE_DIR="/data/ha_soc_snmp"
 CONFIG_DIR="${STATE_DIR}/config"
 PERSIST_DIR="${STATE_DIR}/persistent"
 GENERATION_FILE="${STATE_DIR}/generation"
 PUBLIC_STATE_FILE="${STATE_DIR}/state.json"
+PID_FILE="${STATE_DIR}/snmpd.pid"
 SECRET_FILE="/data/ha_soc_probe_secret"
 POLL_URL="http://supervisor/core/api/services/ha_soc/poll_snmp_config?return_response"
 INGEST_URL="http://supervisor/core/api/services/ha_soc/ingest_probe_result"
 POLL_INTERVAL_SECONDS=30
+# A failed generation is retried after one poll interval, doubling up to this cap. A
+# transient cause (an address not yet assigned after boot) recovers on its own, and
+# Core does not resend the passphrases on every poll while the cause persists.
+RETRY_MAX_SECONDS=300
+# The last status is sent again this often even when nothing changed, so Core can tell
+# a live supervisor from a stale report.
+STATUS_HEARTBEAT_SECONDS=300
+STOP_TIMEOUT_SECONDS=10
+CURL_MAX_SECONDS=20
+
 SNMPD_PID=""
 PROBE_SECRET=""
+# CURRENT_GENERATION is what the files on disk and the running snmpd were built from.
+# SEEN_GENERATION is the last generation evaluated, accepted or not. The poll sends
+# SEEN_GENERATION, so Core does not resend a rejected generation's passphrases.
 CURRENT_GENERATION=""
+SEEN_GENERATION=""
 CURRENT_ADDRESS=""
 CURRENT_PORT=""
+APPLY_ERROR=""
+RESPONSE_ENABLED=""
+RETRY_AFTER=0
+FAILURE_COUNT=0
+AGENT_STARTED_AT=0
+LAST_STATUS_PAYLOAD=""
+LAST_REPORT_OK_AT=0
+REPORT_FAILING=0
+POLL_FAILING=0
+STOP_REQUESTED=0
 
 ensure_probe_secret() {
     if [ ! -s "${SECRET_FILE}" ]; then
@@ -28,6 +58,8 @@ ensure_probe_secret() {
     PROBE_SECRET="$(cat "${SECRET_FILE}" 2>/dev/null || echo "")"
 }
 
+now() { date +%s; }
+
 valid_generation() { printf '%s' "$1" | grep -Eq '^[0-9a-f]{64}$'; }
 valid_username() { printf '%s' "$1" | grep -Eq '^[A-Za-z0-9_.-]{1,32}$'; }
 valid_passphrase() { printf '%s' "$1" | grep -Eq '^[A-Za-z0-9._~!@$%^&*+=:,-]{20,128}$'; }
@@ -35,47 +67,205 @@ valid_port() {
     printf '%s' "$1" | grep -Eq '^[0-9]{1,5}$' || return 1
     [ "$1" -ge 1 ] && [ "$1" -le 65535 ]
 }
-valid_address() {
+valid_address_shape() {
     printf '%s' "$1" | grep -Eq '^[0-9A-Fa-f:.]{2,45}$' || return 1
-    [ "$1" != "0.0.0.0" ] && [ "$1" != "::" ] || return 1
-    # Must be an address actually assigned in the shared host network namespace.
-    ip -o addr show | awk '{print $4}' | cut -d/ -f1 | grep -Fxq "$1"
+    [ "$1" != "0.0.0.0" ] && [ "$1" != "::" ]
+}
+# The listener must be an address assigned in the shared host network namespace. The
+# list is captured first and matched in the shell: piping `ip` into `grep -q` lets grep
+# exit on an early match while an upstream writer still has output, and pipefail turns
+# that writer's SIGPIPE into a false rejection.
+address_assigned() {
+    local assigned
+    assigned=$(ip -o addr show 2>/dev/null | awk '{split($4, cidr, "/"); print cidr[1]}') || return 1
+    case $'\n'"${assigned}"$'\n' in
+        *$'\n'"$1"$'\n'*) return 0 ;;
+    esac
+    return 1
 }
 
+# Liveness without signals. snmpd drops to ha_soc_snmp within its first second, and
+# signalling another uid needs CAP_KILL, so a signal-0 probe cannot tell a live daemon from an
+# exited one. /proc/<pid> is readable under this add-on's profile, and the stat state
+# tells an exited (zombie) child from a running one.
+agent_alive() {
+    local pid="${1:-${SNMPD_PID}}" comm stat_line state
+    [ -n "${pid}" ] || return 1
+    comm=$(cat "/proc/${pid}/comm" 2>/dev/null) || return 1
+    [ "${comm}" = "snmpd" ] || return 1
+    stat_line=$(cat "/proc/${pid}/stat" 2>/dev/null) || return 1
+    state="${stat_line##*) }"
+    state="${state%% *}"
+    [ "${state}" != "Z" ] && [ "${state}" != "X" ]
+}
+
+schedule_retry() {
+    local delay=$(( POLL_INTERVAL_SECONDS << FAILURE_COUNT ))
+    if [ "${delay}" -gt "${RETRY_MAX_SECONDS}" ]; then
+        delay="${RETRY_MAX_SECONDS}"
+    fi
+    if [ "${FAILURE_COUNT}" -lt 8 ]; then
+        FAILURE_COUNT=$(( FAILURE_COUNT + 1 ))
+    fi
+    RETRY_AFTER=$(( $(now) + delay ))
+}
+retry_due() { [ "${RETRY_AFTER}" -eq 0 ] || [ "$(now)" -ge "${RETRY_AFTER}" ]; }
+
+# Once a retry is due the poll asks with the applied generation, so Core sends the full
+# material again; otherwise it asks with the last generation seen.
+poll_generation() {
+    if [ "${RETRY_AFTER}" -ne 0 ] && retry_due; then
+        printf '%s' "${CURRENT_GENERATION}"
+    else
+        printf '%s' "${SEEN_GENERATION}"
+    fi
+}
+
+send_status() {
+    [ -n "${LAST_STATUS_PAYLOAD}" ] || return 0
+    if curl -fsS --max-time "${CURL_MAX_SECONDS}" -X POST \
+        -H "Authorization: Bearer ${SUPERVISOR_TOKEN:-}" \
+        -H "Content-Type: application/json" \
+        -d "${LAST_STATUS_PAYLOAD}" "${INGEST_URL}" >/dev/null 2>&1; then
+        if [ "${REPORT_FAILING}" -eq 1 ]; then
+            bashio::log.info "SNMP status reports are reaching HA SOC again."
+        fi
+        REPORT_FAILING=0
+        LAST_REPORT_OK_AT=$(now)
+    else
+        if [ "${REPORT_FAILING}" -eq 0 ]; then
+            bashio::log.warning "HA SOC did not accept the SNMP status report; the panel shows an outdated SNMP state until a later report succeeds."
+        fi
+        REPORT_FAILING=1
+    fi
+}
+
+# Sends only a changed status; the main loop's heartbeat re-sends an unchanged one.
 report_status() {
-    local enabled="$1" running="$2" error="${3:-}"
-    local payload
-    payload=$(jq -n \
+    local enabled="$1" running="$2" error="${3:-}" payload
+    payload=$(jq -n -c \
         --argjson enabled "${enabled}" \
         --argjson running "${running}" \
-        --arg generation "${CURRENT_GENERATION}" \
+        --arg generation "${SEEN_GENERATION}" \
         --arg address "${CURRENT_ADDRESS}" \
         --argjson port "${CURRENT_PORT:-null}" \
-        --arg error "${error}" \
+        --arg error "${error:0:200}" \
         --arg secret "${PROBE_SECRET}" \
         '{snmp_status: {enabled: $enabled, running: $running,
           generation: ($generation | if length > 0 then . else null end),
           listen_address: ($address | if length > 0 then . else null end), port: $port,
-          error: ($error | if length > 0 then . else null end)}, probe_secret: $secret}')
-    curl -fsS -X POST \
-        -H "Authorization: Bearer ${SUPERVISOR_TOKEN}" \
-        -H "Content-Type: application/json" \
-        -d "${payload}" "${INGEST_URL}" >/dev/null 2>&1 || true
+          error: ($error | if length > 0 then . else null end)}, probe_secret: $secret}') || return 0
+    if [ "${payload}" = "${LAST_STATUS_PAYLOAD}" ] && [ "${REPORT_FAILING}" -eq 0 ]; then
+        return 0
+    fi
+    LAST_STATUS_PAYLOAD="${payload}"
+    send_status
 }
 
 stop_agent() {
-    if [ -n "${SNMPD_PID}" ] && kill -0 "${SNMPD_PID}" 2>/dev/null; then
-        kill "${SNMPD_PID}" 2>/dev/null || true
-        wait "${SNMPD_PID}" 2>/dev/null || true
+    local waited=0
+    [ -n "${SNMPD_PID}" ] || return 0
+    if agent_alive "${SNMPD_PID}"; then
+        kill -TERM "${SNMPD_PID}" 2>/dev/null
+        while agent_alive "${SNMPD_PID}" && [ "${waited}" -lt "${STOP_TIMEOUT_SECONDS}" ]; do
+            sleep 1
+            waited=$(( waited + 1 ))
+        done
+        if agent_alive "${SNMPD_PID}"; then
+            kill -KILL "${SNMPD_PID}" 2>/dev/null
+            sleep 1
+        fi
+        if agent_alive "${SNMPD_PID}"; then
+            bashio::log.error "snmpd (pid ${SNMPD_PID}) did not stop; it is still answering on its listener."
+            return 1
+        fi
     fi
+    # Reaps the exited child; a no-op for an snmpd an earlier supervisor started.
+    wait "${SNMPD_PID}" 2>/dev/null
     SNMPD_PID=""
+    rm -f "${PID_FILE}"
+    return 0
+}
+
+# A supervisor that s6 restarted after a crash leaves its snmpd running, reparented to
+# PID 1 and still bound to the listener. The PID file names it, and agent_alive
+# confirms the PID still belongs to an snmpd.
+stop_stray_agent() {
+    local pid
+    pid=$(cat "${PID_FILE}" 2>/dev/null) || return 0
+    printf '%s' "${pid}" | grep -Eq '^[0-9]{1,10}$' || { rm -f "${PID_FILE}"; return 0; }
+    if ! agent_alive "${pid}"; then
+        rm -f "${PID_FILE}"
+        return 0
+    fi
+    bashio::log.warning "Stopping the snmpd (pid ${pid}) that an earlier SNMP supervisor left running."
+    SNMPD_PID="${pid}"
+    if ! stop_agent; then
+        SNMPD_PID=""
+        return 1
+    fi
+}
+
+# Hands one persistent-store entry back to root:ha_soc_snmp without following links.
+# Only the daemon account can have made a symlink or a multiply linked file here, and
+# chowning through one would hand that account some other file, so it is removed.
+reclaim_entry() {
+    local path="$1" entry
+    if [ -L "${path}" ]; then
+        rm -f "${path}"
+        return
+    fi
+    if [ -d "${path}" ]; then
+        chown root:ha_soc_snmp "${path}" && chmod 770 "${path}" || return 1
+        for entry in "${path}"/*; do
+            [ -e "${entry}" ] || [ -L "${entry}" ] || continue
+            reclaim_entry "${entry}" || return 1
+        done
+        return 0
+    fi
+    if [ -f "${path}" ] && [ "$(stat -c %h "${path}" 2>/dev/null)" = "1" ]; then
+        chown root:ha_soc_snmp "${path}" && chmod 660 "${path}"
+        return
+    fi
+    rm -f "${path}"
+}
+
+# snmpd chowns the persistent directory to ha_soc_snmp at every start and, after its
+# privilege drop, rewrites the store as a daemon-owned 0600 file. Without DAC override
+# root can then neither read that file at the next start (Net-SNMP skips an unreadable
+# config file without logging it, so the agent comes up with no USM user and a new
+# engine ID) nor replace or delete it. CAP_CHOWN is enough to hand both back, so this
+# runs before every start, rewrite and delete, while no snmpd is running.
+reclaim_persistent_store() {
+    local entry
+    mkdir -p "${PERSIST_DIR}" || return 1
+    chown root:ha_soc_snmp "${PERSIST_DIR}" || return 1
+    chmod 770 "${PERSIST_DIR}" || return 1
+    for entry in "${PERSIST_DIR}"/*; do
+        [ -e "${entry}" ] || [ -L "${entry}" ] || continue
+        reclaim_entry "${entry}" || return 1
+    done
+}
+
+clear_agent_files() {
+    local remaining
+    reclaim_persistent_store || return 1
+    find "${CONFIG_DIR}" "${PERSIST_DIR}" -type f -delete 2>/dev/null
+    remaining=$(find "${CONFIG_DIR}" "${PERSIST_DIR}" -type f 2>/dev/null)
+    [ -z "${remaining}" ]
 }
 
 disable_agent() {
-    stop_agent
+    if ! stop_agent; then
+        APPLY_ERROR="snmpd could not be stopped, so SNMP is still answering"
+        return 1
+    fi
     # Disabling is credential retirement: remove the runtime config and localized USM database.
-    find "${CONFIG_DIR}" "${PERSIST_DIR}" -type f -delete 2>/dev/null || true
-    rm -f "${PUBLIC_STATE_FILE}"
+    if ! clear_agent_files; then
+        APPLY_ERROR="the SNMP configuration and key files could not be removed"
+        return 1
+    fi
+    rm -f "${PUBLIC_STATE_FILE}" "${GENERATION_FILE}"
     CURRENT_ADDRESS=""
     CURRENT_PORT=""
 }
@@ -83,16 +273,15 @@ disable_agent() {
 write_config() {
     local address="$1" port="$2" username="$3" auth_pass="$4" priv_pass="$5"
     local endpoint
-    if printf '%s' "${address}" | grep -q ':'; then
-        endpoint="udp6:[${address}]:${port}"
-    else
-        endpoint="udp:${address}:${port}"
-    fi
+    case "${address}" in
+        *:*) endpoint="udp6:[${address}]:${port}" ;;
+        *) endpoint="udp:${address}:${port}" ;;
+    esac
 
     umask 077
     printf '%s\n' \
         "persistentDir ${PERSIST_DIR}" \
-        > "${CONFIG_DIR}/snmp.conf"
+        > "${CONFIG_DIR}/snmp.conf" || return 1
     printf '%s\n' \
         "agentAddress ${endpoint}" \
         "agentuser ha_soc_snmp" \
@@ -111,59 +300,147 @@ write_config() {
         "maxGetbulkRepeats 25" \
         "maxGetbulkResponses 100" \
         "dontLogTCPWrappersConnects yes" \
-        > "${CONFIG_DIR}/snmpd.conf"
+        > "${CONFIG_DIR}/snmpd.conf" || return 1
 
-    # Net-SNMP rewrites this createUser file with localized keys at startup; plaintext exists only until then.
+    # Net-SNMP rewrites this createUser file with localized keys right after its
+    # privilege drop; plaintext exists only until then.
     printf 'createUser %s SHA-256 "%s" AES "%s"\n' \
         "${username}" "${auth_pass}" "${priv_pass}" \
-        > "${PERSIST_DIR}/snmpd.conf"
-    chmod 600 "${CONFIG_DIR}/snmp.conf" "${CONFIG_DIR}/snmpd.conf"
-    # snmpd drops to ha_soc_snmp and rewrites this file with localized keys, so the
-    # account needs write through the group; root stays the owner of both the file and
-    # the directory so this script can always replace them without CAP_DAC_OVERRIDE.
-    chown root:ha_soc_snmp "${PERSIST_DIR}/snmpd.conf"
-    chmod 660 "${PERSIST_DIR}/snmpd.conf"
+        > "${PERSIST_DIR}/snmpd.conf" || return 1
+    chmod 600 "${CONFIG_DIR}/snmp.conf" "${CONFIG_DIR}/snmpd.conf" || return 1
+    # The dropped account rewrites this file through the group; root owns it so that
+    # snmpd, still root when it reads its configuration, can read it.
+    chown root:ha_soc_snmp "${PERSIST_DIR}/snmpd.conf" || return 1
+    chmod 660 "${PERSIST_DIR}/snmpd.conf" || return 1
 }
 
 start_agent() {
-    export SNMPCONFPATH="${CONFIG_DIR}"
-    # The views and the agent's own data are numeric OIDs; the base image ships no MIB
-    # texts, and loading them is what produces the "Cannot find module" noise.
-    export MIBS=""
-    snmpd -f -Lo &
+    reclaim_persistent_store || return 1
+    # A minimal environment: the privilege-dropped daemon has no use for the add-on's
+    # environment, which includes the Supervisor API token. MIBS is empty because the
+    # views and the agent's own data are numeric OIDs and the base image ships no MIB
+    # texts; loading them is what produces the "Cannot find module" noise.
+    env -i PATH="${PATH:-/usr/sbin:/usr/bin:/sbin:/bin}" SNMPCONFPATH="${CONFIG_DIR}" MIBS="" snmpd -f -Lo &
     SNMPD_PID=$!
+    printf '%s' "${SNMPD_PID}" > "${PID_FILE}" 2>/dev/null
     sleep 1
-    if ! kill -0 "${SNMPD_PID}" 2>/dev/null; then
-        wait "${SNMPD_PID}" 2>/dev/null || true
+    if ! agent_alive "${SNMPD_PID}"; then
+        wait "${SNMPD_PID}" 2>/dev/null
         SNMPD_PID=""
+        rm -f "${PID_FILE}"
+        return 1
+    fi
+    AGENT_STARTED_AT=$(now)
+}
+
+# Restart after a Probe restart or an unexpected exit, from the files on disk.
+restart_from_disk() {
+    if ! reclaim_persistent_store; then
+        APPLY_ERROR="the SNMP persistent store could not be reclaimed from the daemon account"
+        return 1
+    fi
+    if [ ! -s "${CONFIG_DIR}/snmpd.conf" ] || [ ! -s "${PERSIST_DIR}/snmpd.conf" ]; then
+        APPLY_ERROR="the saved SNMP configuration is incomplete and will be fetched again"
+        return 1
+    fi
+    if ! start_agent; then
+        APPLY_ERROR="snmpd failed to start on ${CURRENT_ADDRESS:-the saved address} port ${CURRENT_PORT:-161}"
         return 1
     fi
 }
 
-apply_response() {
-    local response="$1"
-    local generation enabled address port username auth_pass priv_pass
-    generation=$(printf '%s' "${response}" | jq -r '.service_response.generation // ""')
-    enabled=$(printf '%s' "${response}" | jq -r '.service_response.enabled // false')
-    valid_generation "${generation}" || return 1
+validate_material() {
+    local address="$1" port="$2" username="$3" auth_pass="$4" priv_pass="$5"
+    if ! valid_address_shape "${address}"; then
+        APPLY_ERROR="the listener address is not a usable unicast IP address"
+    elif ! address_assigned "${address}"; then
+        APPLY_ERROR="listener address ${address} is not assigned to any interface on this host"
+    elif ! valid_port "${port}"; then
+        APPLY_ERROR="the listener port is not between 1 and 65535"
+    elif ! valid_username "${username}"; then
+        APPLY_ERROR="the SNMPv3 username is not 1-32 letters, digits, dots, dashes or underscores"
+    elif ! valid_passphrase "${auth_pass}"; then
+        APPLY_ERROR="the authentication passphrase is missing or outside the 20-128 character policy"
+    elif ! valid_passphrase "${priv_pass}"; then
+        APPLY_ERROR="the privacy passphrase is missing or outside the 20-128 character policy"
+    elif [ "${auth_pass}" = "${priv_pass}" ]; then
+        APPLY_ERROR="the authentication and privacy passphrases must be different"
+    else
+        return 0
+    fi
+    return 1
+}
 
-    if [ "${enabled}" != "true" ]; then
-        disable_agent
-        CURRENT_GENERATION="${generation}"
-        printf '%s' "${CURRENT_GENERATION}" > "${GENERATION_FILE}"
+apply_disabled() {
+    local generation="$1"
+    # A teardown that failed for this generation waits out its retry interval.
+    if [ "${generation}" = "${SEEN_GENERATION}" ] && ! retry_due; then
+        return 0
+    fi
+    SEEN_GENERATION="${generation}"
+    # Already off at this generation: nothing to tear down. report_status sends only a
+    # change, so this reports once per supervisor start and then stays quiet.
+    if [ "${generation}" = "${CURRENT_GENERATION}" ] && [ -z "${SNMPD_PID}" ]; then
+        RETRY_AFTER=0
+        FAILURE_COUNT=0
         report_status false false ""
         return 0
     fi
+    if ! disable_agent; then
+        schedule_retry
+        return 1
+    fi
+    CURRENT_GENERATION="${generation}"
+    printf '%s' "${CURRENT_GENERATION}" > "${GENERATION_FILE}"
+    RETRY_AFTER=0
+    FAILURE_COUNT=0
+    report_status false false ""
+}
 
-    # An unchanged response intentionally contains no credentials.
-    if [ "${generation}" = "${CURRENT_GENERATION}" ]; then
-        if [ -n "${SNMPD_PID}" ] && kill -0 "${SNMPD_PID}" 2>/dev/null; then
-            return 0
+apply_response() {
+    local response="$1"
+    local generation enabled has_material address port username auth_pass priv_pass
+    generation=$(printf '%s' "${response}" | jq -r '.service_response.generation // ""' 2>/dev/null)
+    enabled=$(printf '%s' "${response}" | jq -r '.service_response.enabled // false' 2>/dev/null)
+    has_material=$(printf '%s' "${response}" \
+        | jq -r '(.service_response // {}) | has("auth_passphrase")' 2>/dev/null)
+    if ! valid_generation "${generation}"; then
+        APPLY_ERROR="HA SOC refused the poll or returned no valid configuration generation"
+        return 1
+    fi
+
+    if [ "${enabled}" != "true" ]; then
+        RESPONSE_ENABLED=false
+        apply_disabled "${generation}"
+        return
+    fi
+    RESPONSE_ENABLED=true
+
+    # Core answers without credentials when the poll named its current generation.
+    if [ "${has_material}" != "true" ]; then
+        if [ "${generation}" = "${CURRENT_GENERATION}" ]; then
+            SEEN_GENERATION="${generation}"
+            agent_alive && return 0
+            # An exit since the loop's last check is reported, and backs off, first.
+            [ -z "${SNMPD_PID}" ] || check_agent
+            retry_due || return 0
+            if restart_from_disk; then
+                RETRY_AFTER=0
+                report_status true true ""
+                return 0
+            fi
+            # Forget the files so the next retry fetches the material and rewrites them.
+            CURRENT_GENERATION=""
+            rm -f "${GENERATION_FILE}"
+            schedule_retry
+            return 1
         fi
-        if [ -s "${CONFIG_DIR}/snmpd.conf" ] && [ -s "${PERSIST_DIR}/snmpd.conf" ]; then
-            if start_agent; then report_status true true ""; return 0; fi
-        fi
-        CURRENT_GENERATION=""
+        # Core has not changed since this generation was rejected; the status already
+        # reported stands until a retry fetches the material again.
+        [ "${generation}" = "${SEEN_GENERATION}" ] && return 0
+        # A generation never evaluated, with no credentials: ask for them next poll.
+        SEEN_GENERATION=""
+        APPLY_ERROR="HA SOC sent a new SNMP configuration without its credentials"
         return 1
     fi
 
@@ -172,35 +449,121 @@ apply_response() {
     username=$(printf '%s' "${response}" | jq -r '.service_response.username // ""')
     auth_pass=$(printf '%s' "${response}" | jq -r '.service_response.auth_passphrase // ""')
     priv_pass=$(printf '%s' "${response}" | jq -r '.service_response.priv_passphrase // ""')
-    valid_address "${address}" && valid_port "${port}" && valid_username "${username}" \
-        && valid_passphrase "${auth_pass}" && valid_passphrase "${priv_pass}" \
-        && [ "${auth_pass}" != "${priv_pass}" ] || return 1
-
-    stop_agent
-    find "${CONFIG_DIR}" "${PERSIST_DIR}" -type f -delete 2>/dev/null || true
-    write_config "${address}" "${port}" "${username}" "${auth_pass}" "${priv_pass}"
-    CURRENT_GENERATION="${generation}"
-    CURRENT_ADDRESS="${address}"
-    CURRENT_PORT="${port}"
-    if start_agent; then
-        printf '%s' "${CURRENT_GENERATION}" > "${GENERATION_FILE}"
-        jq -n --arg address "${CURRENT_ADDRESS}" --argjson port "${CURRENT_PORT}" \
-            '{address: $address, port: $port}' > "${PUBLIC_STATE_FILE}"
-        chmod 600 "${PUBLIC_STATE_FILE}"
+    SEEN_GENERATION="${generation}"
+    if ! validate_material "${address}" "${port}" "${username}" "${auth_pass}" "${priv_pass}"; then
+        schedule_retry
+        return 1
+    fi
+    if [ "${generation}" = "${CURRENT_GENERATION}" ] && agent_alive; then
+        # Core is back on the running configuration: earlier failures no longer count.
+        RETRY_AFTER=0
+        FAILURE_COUNT=0
         report_status true true ""
         return 0
     fi
-    report_status true false "snmpd failed to start"
+
+    if ! stop_agent; then
+        APPLY_ERROR="the running snmpd could not be stopped to apply the new configuration"
+        schedule_retry
+        return 1
+    fi
     CURRENT_GENERATION=""
-    rm -f "${GENERATION_FILE}"
-    return 1
+    rm -f "${GENERATION_FILE}" "${PUBLIC_STATE_FILE}"
+    CURRENT_ADDRESS="${address}"
+    CURRENT_PORT="${port}"
+    if ! clear_agent_files \
+        || ! write_config "${address}" "${port}" "${username}" "${auth_pass}" "${priv_pass}"; then
+        APPLY_ERROR="the SNMP configuration files could not be written"
+        clear_agent_files
+        schedule_retry
+        return 1
+    fi
+    if ! start_agent; then
+        APPLY_ERROR="snmpd failed to start on ${address} port ${port}"
+        # No plaintext createUser record stays on disk for an agent that is not running.
+        clear_agent_files
+        schedule_retry
+        return 1
+    fi
+    CURRENT_GENERATION="${generation}"
+    printf '%s' "${CURRENT_GENERATION}" > "${GENERATION_FILE}"
+    jq -n --arg address "${CURRENT_ADDRESS}" --argjson port "${CURRENT_PORT}" \
+        '{address: $address, port: $port}' > "${PUBLIC_STATE_FILE}"
+    chmod 600 "${PUBLIC_STATE_FILE}"
+    RETRY_AFTER=0
+    FAILURE_COUNT=0
+    report_status true true ""
 }
 
-shutdown() {
-    stop_agent
+report_failure() {
+    local enabled running=false
+    agent_alive && running=true
+    case "${RESPONSE_ENABLED}" in
+        true|false) enabled="${RESPONSE_ENABLED}" ;;
+        *) enabled="${running}" ;;
+    esac
+    report_status "${enabled}" "${running}" "${APPLY_ERROR:-configuration rejected}"
+}
+
+poll_once() {
+    local payload response
+    payload=$(jq -n -c --arg generation "$(poll_generation)" --arg secret "${PROBE_SECRET}" \
+        '{generation: $generation, probe_secret: $secret}') || return 0
+    response=$(curl -fsS --max-time "${CURL_MAX_SECONDS}" -X POST \
+        -H "Authorization: Bearer ${SUPERVISOR_TOKEN:-}" \
+        -H "Content-Type: application/json" \
+        -d "${payload}" "${POLL_URL}" 2>/dev/null) || response=""
+    if [ -z "${response}" ]; then
+        if [ "${POLL_FAILING}" -eq 0 ]; then
+            bashio::log.warning "HA SOC did not answer the SNMP configuration poll; keeping the current SNMP state and retrying every ${POLL_INTERVAL_SECONDS}s."
+        fi
+        POLL_FAILING=1
+        return 0
+    fi
+    if [ "${POLL_FAILING}" -eq 1 ]; then
+        bashio::log.info "HA SOC is answering the SNMP configuration poll again."
+    fi
+    POLL_FAILING=0
+    APPLY_ERROR=""
+    RESPONSE_ENABLED=""
+    apply_response "${response}" && return 0
+    bashio::log.warning "SNMP configuration not applied: ${APPLY_ERROR:-unknown error}."
+    report_failure
+}
+
+check_agent() {
+    local rc
+    [ -n "${SNMPD_PID}" ] || return 0
+    if agent_alive; then
+        # A start that has stayed up resets the backoff, so a later crash retries fast.
+        # A pending retry (a rejected newer generation) keeps its backoff.
+        if [ "${FAILURE_COUNT}" -ne 0 ] && [ "${RETRY_AFTER}" -eq 0 ] \
+            && [ $(( $(now) - AGENT_STARTED_AT )) -ge "${RETRY_MAX_SECONDS}" ]; then
+            FAILURE_COUNT=0
+        fi
+        return 0
+    fi
+    wait "${SNMPD_PID}" 2>/dev/null
+    rc=$?
+    SNMPD_PID=""
+    rm -f "${PID_FILE}"
+    bashio::log.warning "snmpd exited unexpectedly (exit status ${rc}); restarting it from the saved configuration."
+    schedule_retry
+    report_status true false "snmpd exited unexpectedly (exit status ${rc})"
+}
+
+# The trap only sets a flag: the loop finishes the step in progress, so a stop never
+# lands between writing a plaintext createUser record and snmpd localizing it.
+on_stop_signal() {
+    STOP_REQUESTED=1
+}
+trap on_stop_signal TERM INT
+
+exit_if_stop_requested() {
+    [ "${STOP_REQUESTED}" -eq 1 ] || return 0
+    stop_agent || bashio::log.error "snmpd is still running as the SNMP supervisor exits."
     exit 0
 }
-trap shutdown TERM INT
 
 mkdir -p "${CONFIG_DIR}" "${PERSIST_DIR}"
 chmod 700 "${CONFIG_DIR}"
@@ -219,12 +582,13 @@ chmod 700 "${CONFIG_DIR}"
 # group execute bit -- this is unrelated to AppArmor confinement.
 chown root:ha_soc_snmp "${STATE_DIR}"
 chmod 710 "${STATE_DIR}"
-# Reclaim the persistent directory: releases up to 2026.09.09.2 handed it to
-# ha_soc_snmp outright, which left this script unable to replace the createUser file
-# on the next generation. Root owns it; the daemon account writes through the group.
-chown root:ha_soc_snmp "${PERSIST_DIR}"
-chmod 770 "${PERSIST_DIR}"
 ensure_probe_secret
+if ! stop_stray_agent; then
+    bashio::log.error "An snmpd left by an earlier SNMP supervisor could not be stopped; a new agent cannot bind its listener until the add-on restarts."
+fi
+if ! reclaim_persistent_store; then
+    bashio::log.error "The SNMP persistent store could not be reclaimed from the daemon account."
+fi
 CURRENT_GENERATION="$(cat "${GENERATION_FILE}" 2>/dev/null || echo "")"
 CURRENT_ADDRESS="$(jq -r '.address // ""' "${PUBLIC_STATE_FILE}" 2>/dev/null || echo "")"
 CURRENT_PORT="$(jq -r '.port // ""' "${PUBLIC_STATE_FILE}" 2>/dev/null || echo "")"
@@ -233,30 +597,21 @@ if ! valid_generation "${CURRENT_GENERATION}" \
     || [ ! -s "${PERSIST_DIR}/snmpd.conf" ]; then
     CURRENT_GENERATION=""
 fi
+valid_address_shape "${CURRENT_ADDRESS}" || CURRENT_ADDRESS=""
+valid_port "${CURRENT_PORT}" || CURRENT_PORT=""
+SEEN_GENERATION="${CURRENT_GENERATION}"
 
 bashio::log.info "HA SOC Probe SNMP supervisor starting; SNMP remains off until owner-enabled."
 while true; do
-    payload=$(jq -n --arg generation "${CURRENT_GENERATION}" --arg secret "${PROBE_SECRET}" \
-        '{generation: $generation, probe_secret: $secret}')
-    response=$(curl -fsS -X POST \
-        -H "Authorization: Bearer ${SUPERVISOR_TOKEN}" \
-        -H "Content-Type: application/json" \
-        -d "${payload}" "${POLL_URL}" 2>/dev/null || echo "")
-    if [ -n "${response}" ]; then
-        if ! apply_response "${response}"; then
-            bashio::log.warning "SNMP configuration was unavailable or rejected; retaining no unverified change."
-            if [ -n "${SNMPD_PID}" ] && kill -0 "${SNMPD_PID}" 2>/dev/null; then
-                report_status true true "configuration update rejected"
-            else
-                report_status false false "configuration rejected"
-            fi
-        fi
+    exit_if_stop_requested
+    # Liveness first, so an exit is reported and backs off before a poll restarts it.
+    check_agent
+    poll_once
+    exit_if_stop_requested
+    if [ -n "${LAST_STATUS_PAYLOAD}" ] \
+        && [ $(( $(now) - LAST_REPORT_OK_AT )) -ge "${STATUS_HEARTBEAT_SECONDS}" ]; then
+        send_status
     fi
-    if [ -n "${SNMPD_PID}" ] && ! kill -0 "${SNMPD_PID}" 2>/dev/null; then
-        wait "${SNMPD_PID}" 2>/dev/null || true
-        SNMPD_PID=""
-        report_status true false "snmpd exited unexpectedly"
-        CURRENT_GENERATION=""
-    fi
-    sleep "${POLL_INTERVAL_SECONDS}" & wait "$!"
+    sleep "${POLL_INTERVAL_SECONDS}" &
+    wait "$!" 2>/dev/null
 done

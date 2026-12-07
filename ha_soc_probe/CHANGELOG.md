@@ -2,6 +2,39 @@
 
 ## Unreleased
 
+- Fixed the SNMP supervisor stopping one second after it first started
+  snmpd. snmpd drops to its `ha_soc_snmp` account, and the supervisor's
+  `kill -0` liveness check then failed with `EPERM` because the AppArmor
+  profile granted no `kill` capability; the supervisor read that as an exit
+  and waited on the live daemon forever. It never polled again, so disabling
+  SNMP, rotating its credentials or reporting its status had no effect until
+  the add-on restarted. The profile now grants `kill`, and the supervisor
+  tests liveness through `/proc` and stops snmpd with TERM, then KILL.
+- Fixed snmpd coming back without its SNMPv3 user after every Probe
+  restart, which made every AuthPriv request fail with an unknown user
+  name. snmpd chowns its persistent directory to `ha_soc_snmp` at each start
+  and rewrites its key store as a daemon-owned 0600 file, which root without
+  DAC override could not read at the next start; Net-SNMP skips such a file
+  without logging it. The supervisor now hands the directory and its files
+  back to `root:ha_soc_snmp` before every start, rewrite and delete, which
+  also lets a credential change or disable replace or remove them. A symlink
+  or hard link found in the store is removed rather than chowned through.
+- The SNMP supervisor reports which check failed ("listener address
+  192.0.2.10 is not assigned to any interface on this host", "snmpd failed to
+  start on ...") instead of "configuration rejected", re-sends its status every
+  five minutes, logs when HA SOC stops answering, and stops snmpd left behind
+  by an earlier supervisor. A rejected configuration is fetched again on a
+  backoff from 30 seconds to 5 minutes instead of every 30 seconds, so the
+  passphrases are no longer resent on every poll, and with SNMP off the
+  supervisor no longer deletes files and posts a status report every poll.
+- Fixed the listener address check rejecting an assigned address now and
+  then: `ip | awk | cut | grep -q` under `pipefail` could fail when `grep`
+  matched early and `cut` was cut off. The address list is now captured first
+  and matched in the shell.
+- snmpd starts with an empty environment, so the privilege-dropped daemon no
+  longer holds the add-on's Supervisor token. A plaintext `createUser` record
+  is deleted again when snmpd fails to start.
+
 - Fixed the netscan never reporting a TLS certificate. The handshake runs
   with verification off, and in that mode Python's `getpeercert()` returns
   an empty dict, so subject, issuer and expiry were always empty. The Probe

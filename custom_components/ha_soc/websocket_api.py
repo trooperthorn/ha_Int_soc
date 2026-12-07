@@ -73,7 +73,6 @@ from .const import (
     CONF_UNIFI_PROTECT_API_KEY,
     CONF_UNIFI_PROTECT_HOST,
     CONF_UNIFI_PROTECT_VERIFY_SSL,
-    PROBE_ADDON_SLUG,
     DEFAULT_ACCESS_LEVEL,
     DEFAULT_DASHBOARD_EDIT_ENABLED,
     DEFAULT_SSH_COLLECTION_ENABLED,
@@ -105,6 +104,8 @@ from .netscan import validate_port_list as validate_netscan_port_list
 from .repairs import async_sync_tls_verify_issue
 from .resource_watchdog import ADDON_SLUG_PATTERN
 from .snmp import (
+    async_snmp_status_for_panel,
+    async_validate_listener_on_host,
     snmp_ip_address,
     validate_enabled_config,
     validate_snmp_passphrase,
@@ -1920,13 +1921,19 @@ async def ws_probe_restart(hass: HomeAssistant, connection, msg: dict) -> None:
                 client = get_supervisor_client(hass)
             except Exception:  # noqa: BLE001
                 client = None
+            from .probe import probe_addon_slug
+
+            # A repository install prefixes the slug; restart the one the Supervisor knows.
+            slug = probe_addon_slug(hass)
             if client is None:
                 result = {"ok": False, "reason": "no_supervisor_client"}
+            elif slug is None:
+                result = {"ok": False, "reason": "probe_not_found"}
             else:
                 try:
-                    await client.addons.restart_addon(PROBE_ADDON_SLUG)
+                    await client.addons.restart_addon(slug)
                 except Exception as err:  # noqa: BLE001 - never let a websocket command raise
-                    _LOGGER.exception("Failed to restart the %s add-on", PROBE_ADDON_SLUG)
+                    _LOGGER.exception("Failed to restart the %s add-on", slug)
                     result = {"ok": False, "reason": "restart_failed", "error": str(err)}
                 else:
                     result = {"ok": True}
@@ -2467,6 +2474,19 @@ async def ws_layout_set(hass: HomeAssistant, connection, msg: dict) -> None:
     connection.send_result(msg["id"], {"order": msg["order"], "hidden": msg["hidden"]})
 
 
+def _snmp_passphrase_change(value: Any) -> str | None:
+    """An SNMP passphrase as settings/set accepts it.
+
+    REDACTED_PLACEHOLDER means "unchanged", as for every other secret key, and
+    is stripped before the stores are touched. One validator rather than
+    vol.Any, which would replace the passphrase policy message with a generic
+    "not a valid value".
+    """
+    if value is None or value == REDACTED_PLACEHOLDER:
+        return value
+    return validate_snmp_passphrase(value)
+
+
 async def _masked_settings(settings: dict, secrets) -> dict:
     """A copy of settings safe to send to the frontend: every secret key is
     present as a redaction placeholder (when set) or "" (when unset), plus a
@@ -2488,7 +2508,9 @@ async def ws_settings_get(hass: HomeAssistant, connection, msg: dict) -> None:
     runtime = _runtime(hass)
     payload = await _masked_settings(runtime.store.settings, runtime.secrets)
     payload["syslog_status"] = runtime.syslog.status
-    payload["snmp_status"] = runtime.store.data.get("snmp_status")
+    payload["snmp_status"], payload["snmp_config_error"] = await async_snmp_status_for_panel(
+        runtime.store.settings, runtime.store.data.get("snmp_status"), runtime.secrets
+    )
     payload["syslog_receiver_status"] = runtime.store.data.get("syslog_receiver_status")
     connection.send_result(msg["id"], payload)
 
@@ -2560,8 +2582,8 @@ async def ws_settings_get(hass: HomeAssistant, connection, msg: dict) -> None:
         vol.Optional(CONF_SNMP_LISTEN_ADDRESS): snmp_ip_address,
         vol.Optional(CONF_SNMP_PORT): vol.All(vol.Coerce(int), vol.Range(min=1, max=65535)),
         vol.Optional(CONF_SNMP_USERNAME): vol.Any(None, validate_snmp_username),
-        vol.Optional(CONF_SNMP_AUTH_PASSPHRASE): vol.Any(None, validate_snmp_passphrase),
-        vol.Optional(CONF_SNMP_PRIV_PASSPHRASE): vol.Any(None, validate_snmp_passphrase),
+        vol.Optional(CONF_SNMP_AUTH_PASSPHRASE): _snmp_passphrase_change,
+        vol.Optional(CONF_SNMP_PRIV_PASSPHRASE): _snmp_passphrase_change,
         # Netscan carries no credentials, so all three fields are plain settings.
         vol.Optional(CONF_NETSCAN_ENABLED): bool,
         # Bus events about network devices; both default off.
@@ -2606,6 +2628,13 @@ async def ws_settings_set(hass: HomeAssistant, connection, msg: dict) -> None:
         }
         # Validate the full prospective config before writing either store.
         validate_enabled_config(prospective_settings, prospective_secrets)
+        listener = prospective_settings.get(CONF_SNMP_LISTEN_ADDRESS)
+        if (
+            prospective_settings.get(CONF_SNMP_ENABLED)
+            and listener
+            and (CONF_SNMP_ENABLED in changes or CONF_SNMP_LISTEN_ADDRESS in changes)
+        ):
+            await async_validate_listener_on_host(hass, listener)
 
     # Same shape for UniFi write-back: enabling it needs the host and a separate write key.
     write_keys = {CONF_UNIFI_NETWORK_WRITE_ENABLED, CONF_UNIFI_NETWORK_HOST, CONF_UNIFI_NETWORK_WRITE_API_KEY}
@@ -2685,7 +2714,9 @@ async def ws_settings_set(hass: HomeAssistant, connection, msg: dict) -> None:
         )
     payload = await _masked_settings(runtime.store.settings, runtime.secrets)
     payload["syslog_status"] = runtime.syslog.status
-    payload["snmp_status"] = runtime.store.data.get("snmp_status")
+    payload["snmp_status"], payload["snmp_config_error"] = await async_snmp_status_for_panel(
+        runtime.store.settings, runtime.store.data.get("snmp_status"), runtime.secrets
+    )
     payload["syslog_receiver_status"] = runtime.store.data.get("syslog_receiver_status")
     connection.send_result(msg["id"], payload)
 

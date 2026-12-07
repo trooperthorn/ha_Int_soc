@@ -53,11 +53,20 @@ profile ha_soc_probe flags=(attach_disconnected,mediate_deleted) {
   capability net_bind_service,
   capability setuid,
   capability setgid,
-  # The Net-SNMP persistent directory and its createUser file stay
-  # root-owned and carry the ha_soc_snmp group, so the daemon account can
-  # rewrite the localized key database while this profile still needs no
-  # dac_override or fowner. Setting that group is the one chown.
+  # snmpd itself chowns its persistent directory to ha_soc_snmp at every
+  # start and, once dropped, rewrites the localized key database as a
+  # daemon-owned 0600 file. The SNMP supervisor hands both back to
+  # root:ha_soc_snmp before every start, rewrite and delete, which is what
+  # lets this profile go without dac_override, dac_read_search and fowner:
+  # root reads that file again at the next start, and can replace or
+  # delete it when credentials rotate or SNMP is disabled.
   capability chown,
+  # The SNMP supervisor stops snmpd after snmpd has dropped to
+  # ha_soc_snmp, and signalling a process of another uid needs CAP_KILL.
+  # Without it the stop on credential rotation or disable fails with
+  # EPERM, and snmpd keeps answering with the retired credentials. The
+  # supervisor tests liveness through /proc, not with signals.
+  capability kill,
 
   # s6 sends the services TERM on stop; the run scripts' timers signal
   # their own children. The receive rule carries no peer condition because

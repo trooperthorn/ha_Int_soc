@@ -421,22 +421,59 @@ async def test_probe_restart_not_supervisor(hass: HomeAssistant, entry: MockConf
     assert result == {"ok": False, "reason": "not_supervisor"}
 
 
+# The Supervisor keys add-ons by their installed slug, which for a repository
+# add-on carries the repository hash: never the bare "ha_soc_probe".
+INSTALLED_PROBE_SLUG = "9ddefa12_ha_soc_probe"
+CACHED_ADDONS = {
+    "core_mosquitto": {"name": "Mosquitto broker", "state": "started"},
+    "local_unrelated": None,
+    INSTALLED_PROBE_SLUG: {"name": "HA SOC Probe", "state": "started"},
+}
+
+
 async def test_probe_restart_success(hass: HomeAssistant, entry: MockConfigEntry) -> None:
     """Mocked the same way test_containers.py mocks a live Supervisor:
     patch get_supervisor_client to return a MagicMock whose
-    addons.restart_addon is an AsyncMock."""
+    addons.restart_addon is an AsyncMock.
+
+    Regression: the button restarted the unprefixed slug "ha_soc_probe", which
+    the Supervisor answered with "App ha_soc_probe does not exist"."""
     connection = _connection()
     hass.config.components.add("hassio")
     client = MagicMock()
     client.addons.restart_addon = AsyncMock(return_value=None)
 
-    with patch("homeassistant.components.hassio.get_supervisor_client", return_value=client):
+    with (
+        patch("homeassistant.components.hassio.get_supervisor_client", return_value=client),
+        patch("custom_components.ha_soc.probe.cached_addons_info", return_value=CACHED_ADDONS),
+    ):
         ws_probe_restart(hass, connection, {"id": 1})
         await hass.async_block_till_done()
 
     result = connection.send_result.call_args[0][1]
     assert result == {"ok": True}
-    client.addons.restart_addon.assert_awaited_once_with("ha_soc_probe")
+    client.addons.restart_addon.assert_awaited_once_with(INSTALLED_PROBE_SLUG)
+
+
+async def test_probe_restart_probe_not_installed(
+    hass: HomeAssistant, entry: MockConfigEntry
+) -> None:
+    connection = _connection()
+    hass.config.components.add("hassio")
+    client = MagicMock()
+    client.addons.restart_addon = AsyncMock(return_value=None)
+    others = {slug: info for slug, info in CACHED_ADDONS.items() if slug != INSTALLED_PROBE_SLUG}
+
+    with (
+        patch("homeassistant.components.hassio.get_supervisor_client", return_value=client),
+        patch("custom_components.ha_soc.probe.cached_addons_info", return_value=others),
+    ):
+        ws_probe_restart(hass, connection, {"id": 1})
+        await hass.async_block_till_done()
+
+    result = connection.send_result.call_args[0][1]
+    assert result == {"ok": False, "reason": "probe_not_found"}
+    client.addons.restart_addon.assert_not_awaited()
 
 
 async def test_probe_restart_failure_surfaces_error(
@@ -447,7 +484,10 @@ async def test_probe_restart_failure_surfaces_error(
     client = MagicMock()
     client.addons.restart_addon = AsyncMock(side_effect=RuntimeError("addon not found"))
 
-    with patch("homeassistant.components.hassio.get_supervisor_client", return_value=client):
+    with (
+        patch("homeassistant.components.hassio.get_supervisor_client", return_value=client),
+        patch("custom_components.ha_soc.probe.cached_addons_info", return_value=CACHED_ADDONS),
+    ):
         ws_probe_restart(hass, connection, {"id": 1})
         await hass.async_block_till_done()
 

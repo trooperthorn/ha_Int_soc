@@ -568,7 +568,13 @@ export interface HaSocSettings {
     port?: number | null;
     error?: string | null;
     reported_at?: string;
+    // Server-derived: the Probe has not yet reported on the configuration Core now holds.
+    pending?: boolean;
+    // Server-derived: no report within the Probe's heartbeat window, so the fields may be outdated.
+    stale?: boolean;
   } | null;
+  // Why the stored SNMP configuration cannot be served; the Probe is told SNMP is off meanwhile.
+  snmp_config_error?: string | null;
 }
 
 // Mirrors integration_security.py's async_integration_security_overview(): provenance, not safety.
