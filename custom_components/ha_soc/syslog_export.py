@@ -74,6 +74,7 @@ _CEF_EVENT_NAMES = {
     "audit_chain_reset": "Audit Chain Reset",
     "audit_head_rebuilt": "Audit Chain Head Rebuilt",
     "audit_tail_repaired": "Audit Torn Tail Repaired",
+    "audit_retention_cap_evicted": "Audit Records Removed By Size Cap",
     "category_registry_change": "Category Registry Change",
     "config_entry_change": "Configuration Entry Change",
     "core_config_change": "Core Configuration Change",
@@ -85,10 +86,12 @@ _CEF_EVENT_NAMES = {
     "external_audit_chain_break": "External Audit Chain Break",
     "external_audit_rejected": "External Audit Ingest Rejected",
     "firewall_pending_discarded": "Pending Firewall Change Discarded",
+    "finding_status_changed": "Finding Status Change",
     "firewall_resolved": "Firewall Change Resolved",
     "floor_registry_change": "Floor Registry Change",
     "label_registry_change": "Label Registry Change",
     "login_fail": "Failed Login",
+    "login_fail_suppressed": "Failed Logins Rate Limited",
     "login_ok": "Successful Login",
     "lovelace_change": "Dashboard Change",
     "privileged_read": "Privileged Read",
@@ -110,6 +113,7 @@ _CEF_VERY_HIGH_9 = {
     "external_audit_chain_break",
     "external_audit_rejected",
     "terminal_pairing_rejected",
+    "audit_retention_cap_evicted",
 }
 _CEF_HIGH_7 = {
     "audit_tail_repaired",
@@ -117,6 +121,7 @@ _CEF_HIGH_7 = {
     "ssh_host_key_changed",
     "firewall_pending_discarded",
     "login_fail",
+    "login_fail_suppressed",
     "user_deactivated",
     "user_removed",
 }
@@ -135,6 +140,7 @@ _CEF_MEDIUM_5 = {
     "unifi_config_drift",
     "unifi_baseline_accepted",
     "detection_status_changed",
+    "finding_status_changed",
     "external_audit",
     "programming_session",
     "firewall_resolved",
@@ -169,10 +175,12 @@ def _severity(record: dict[str, Any]) -> int:
         "probe_auth_rejected",
         "external_audit_chain_break",
         "external_audit_rejected",
+        "audit_retention_cap_evicted",
     }:
         return 3  # error
     if category in {
         "login_fail",
+        "login_fail_suppressed",
         "user_removed",
         "user_deactivated",
         "audit_tail_repaired",

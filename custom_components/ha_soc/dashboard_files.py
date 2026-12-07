@@ -256,11 +256,38 @@ def _duplicate_key_warnings(content: str) -> list[dict[str, Any]]:
     return warnings
 
 
+def _walk_nodes(root: yaml.Node):
+    """Every distinct node under ``root``, each once, without recursion.
+
+    The composer hands back the anchored node itself for every alias, so a
+    walk that follows children blindly visits a shared subtree once per
+    path to it: nine levels of ten aliases each is a billion visits from a
+    few hundred bytes. Tracking node identity keeps the walk linear in the
+    document, and the explicit stack keeps deep nesting off the C stack.
+    """
+    seen: set[int] = set()
+    stack: list[yaml.Node] = [root]
+    while stack:
+        node = stack.pop()
+        if id(node) in seen:
+            continue
+        seen.add(id(node))
+        yield node
+        if isinstance(node, yaml.SequenceNode):
+            stack.extend(reversed(node.value))
+        elif isinstance(node, yaml.MappingNode):
+            for key_node, value_node in reversed(node.value):
+                stack.append(value_node)
+                stack.append(key_node)
+
+
 def _duplicate_keys_in_node(node: yaml.Node) -> list[dict[str, Any]]:
     warnings: list[dict[str, Any]] = []
-    if isinstance(node, yaml.MappingNode):
+    for mapping in _walk_nodes(node):
+        if not isinstance(mapping, yaml.MappingNode):
+            continue
         seen: dict[str, Any] = {}
-        for key_node, value_node in node.value:
+        for key_node, _value_node in mapping.value:
             key = getattr(key_node, "value", None)
             if isinstance(key, str):
                 if key in seen:
@@ -271,10 +298,6 @@ def _duplicate_keys_in_node(node: yaml.Node) -> list[dict[str, Any]]:
                         )
                     )
                 seen[key] = key_node
-            warnings.extend(_duplicate_keys_in_node(value_node))
-    elif isinstance(node, yaml.SequenceNode):
-        for child in node.value:
-            warnings.extend(_duplicate_keys_in_node(child))
     return warnings
 
 
@@ -318,21 +341,22 @@ def _missing_include_warnings(hass: HomeAssistant, relative: str, content: str) 
 
 
 def _iter_scalar_nodes(node: yaml.Node):
-    if isinstance(node, yaml.ScalarNode):
-        yield node
-    elif isinstance(node, yaml.SequenceNode):
-        for child in node.value:
-            yield from _iter_scalar_nodes(child)
-    elif isinstance(node, yaml.MappingNode):
-        for key_node, value_node in node.value:
-            yield from _iter_scalar_nodes(key_node)
-            yield from _iter_scalar_nodes(value_node)
+    for child in _walk_nodes(node):
+        if isinstance(child, yaml.ScalarNode):
+            yield child
 
 
 def _validate_sync(hass: HomeAssistant, relative: str | None, content: str) -> dict[str, Any]:
     """Syntax errors and advisory warnings; sync, executor-only (it stats files)."""
     errors: list[dict[str, Any]] = []
     warnings: list[dict[str, Any]] = []
+    # Checked before any parsing, so an oversized body costs nothing more.
+    if len(content.encode("utf-8")) > MAX_FILE_BYTES:
+        return {
+            "valid": False,
+            "errors": [_diagnostic("File is larger than the edit limit", None)],
+            "warnings": [],
+        }
     try:
         list(yaml.compose_all(content, Loader=_TagTolerantLoader))
     except yaml.MarkedYAMLError as err:
@@ -342,13 +366,14 @@ def _validate_sync(hass: HomeAssistant, relative: str | None, content: str) -> d
         errors.append(_diagnostic(message, err.problem_mark or err.context_mark))
     except yaml.YAMLError as err:
         errors.append(_diagnostic(str(err), None))
+    except RecursionError:
+        # PyYAML's composer recurses once per nesting level.
+        errors.append(_diagnostic("The YAML is nested too deeply to check", None))
 
     if not errors:
         warnings.extend(_duplicate_key_warnings(content))
         if relative is not None:
             warnings.extend(_missing_include_warnings(hass, relative, content))
-        if len(content.encode("utf-8")) > MAX_FILE_BYTES:
-            errors.append(_diagnostic("File is larger than the edit limit", None))
     return {"valid": not errors, "errors": errors, "warnings": warnings}
 
 
