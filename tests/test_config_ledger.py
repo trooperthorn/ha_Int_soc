@@ -44,7 +44,7 @@ def _overview(**over):
             },
             {
                 "mac": "aa:bb:cc:00:00:02",
-                "name": "Hydro UDB",
+                "name": "Example UDB",
                 "model": "UDB",
                 "configuration_id": "cfg-2",
                 "provisioned_at": "2026-09-01T00:00:00Z",

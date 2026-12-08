@@ -107,6 +107,6 @@ node and edge construction for all six edge kinds, hidden and disabled filtering
 logbook rows outside the window and for unknown entities dropped, degree weights, and bucket
 assignment. The panel bundle builds and type checks.
 
-Not yet run against a live instance: nobody has opened the tab on El Rancho Assist. The first
+Not yet run against a live instance: nobody has opened the tab on the owner's install. The first
 open is the real test, and the things most likely to be wrong there are layout density on a
 real instance and the logbook window size.

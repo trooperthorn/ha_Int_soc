@@ -2,11 +2,12 @@
 
 ## Current accepted state
 
-The current Home Assistant console is intentionally reachable at
-`http://192.168.30.3:8123`, and local applications presently use self-signed
-certificates. This change does not break that deployment: HTTP remains
-supported, UniFi/Pi-hole verification defaults are unchanged, and Syslog is
-disabled until an owner configures it.
+The current Home Assistant console is intentionally reachable over plain HTTP
+at its LAN address (for example `http://192.0.2.3:8123`; this repository uses
+documentation addresses in place of real ones), and local applications
+presently use self-signed certificates. This change does not break that
+deployment: HTTP remains supported, UniFi/Pi-hole verification defaults are
+unchanged, and Syslog is disabled until an owner configures it.
 
 This state does not satisfy a strong interpretation of NIST SC-8/SC-23 or
 SOC 2 logical/communications-control expectations. Credentials, tokens, logs,

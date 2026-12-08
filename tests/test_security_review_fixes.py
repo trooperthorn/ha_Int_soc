@@ -421,10 +421,10 @@ def _datagram(module, data: bytes, addr: tuple[str, int], accepts: set[str]):
 def test_probe_records_the_sender_address_only_when_accepted() -> None:
     module = _probe_receiver()
     line = b"<13>Dec  4 10:00:00 claimed-host app: hi"
-    buffer, _, _ = _datagram(module, line, ("192.168.1.50", 514), {"source_ip"})
-    assert buffer[0]["source_ip"] == "192.168.1.50"
+    buffer, _, _ = _datagram(module, line, ("198.51.100.50", 514), {"source_ip"})
+    assert buffer[0]["source_ip"] == "198.51.100.50"
     assert buffer[0]["hostname"] == "claimed-host"
-    buffer, _, _ = _datagram(module, line, ("192.168.1.50", 514), set())
+    buffer, _, _ = _datagram(module, line, ("198.51.100.50", 514), set())
     assert "source_ip" not in buffer[0]
 
 

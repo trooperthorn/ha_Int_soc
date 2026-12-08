@@ -78,7 +78,7 @@ def test_no_findings_when_everything_is_clean() -> None:
         "configured": True,
         "reachable": True,
         "blocking_enabled": True,
-        "iot_cidr": "192.168.50.0/24",
+        "iot_cidr": "203.0.113.0/24",
         "iot_clients_scoped": True,
     }
     assert build_findings(unifi, pihole) == []
@@ -288,7 +288,7 @@ def test_pihole_blocking_disabled_is_high_severity() -> None:
         "configured": True,
         "reachable": True,
         "blocking_enabled": False,
-        "iot_cidr": "192.168.50.0/24",
+        "iot_cidr": "203.0.113.0/24",
         "iot_clients_scoped": True,
     }
     findings = build_findings(_unifi(), pihole)
@@ -309,13 +309,13 @@ def test_pihole_iot_not_scoped_flagged_medium() -> None:
         "configured": True,
         "reachable": True,
         "blocking_enabled": True,
-        "iot_cidr": "192.168.50.0/24",
+        "iot_cidr": "203.0.113.0/24",
         "iot_clients_scoped": False,
     }
     findings = build_findings(_unifi(), pihole)
     f = next(f for f in findings if f["id"] == "pihole_iot_not_scoped")
     assert f["severity"] == SEVERITY_MEDIUM
-    assert "192.168.50.0/24" in f["detail"]
+    assert "203.0.113.0/24" in f["detail"]
 
 
 def test_findings_sorted_by_severity_then_id() -> None:

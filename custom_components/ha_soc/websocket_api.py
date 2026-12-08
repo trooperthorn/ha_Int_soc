@@ -344,6 +344,7 @@ def async_register_websocket_api(hass: HomeAssistant) -> None:
         ws_health_list,
         ws_logs_fault,
         ws_logs_targets,
+        ws_logs_boots,
         ws_logs_container,
         ws_misconfig_set_status,
         ws_ssh_status,

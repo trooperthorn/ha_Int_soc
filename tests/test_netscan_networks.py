@@ -290,7 +290,7 @@ async def test_a_network_cannot_be_added_without_a_completed_trial(
 
     # A trial of one network does not let a different one in.
     connection = _owner()
-    await _call(hass, "ws_netscan_network_add", connection, network="192.168.30.0/24")
+    await _call(hass, "ws_netscan_network_add", connection, network="10.0.0.0/24")
     assert connection.send_error.call_args.args[1] == "trial_required"
 
 
@@ -317,7 +317,7 @@ async def test_status_says_which_networks_were_swept_and_removal_is_audited(
 ) -> None:
     runtime = supervisor_entry.runtime_data
     runtime.store.async_update_settings(
-        **{CONF_NETSCAN_EXTRA_NETWORKS: ["192.168.20.0/24", "192.168.30.0/24"]}
+        **{CONF_NETSCAN_EXTRA_NETWORKS: ["192.168.20.0/24", "10.0.0.0/24"]}
     )
     host = {"ip": "192.168.20.5", "open_ports": [], "network": "192.168.20.0/24", "responded": True}
 
@@ -326,7 +326,7 @@ async def test_status_says_which_networks_were_swept_and_removal_is_audited(
     await _call(hass, "ws_netscan_status", connection)
     assert connection.send_result.call_args.args[1]["extra_networks"] == [
         {"network": "192.168.20.0/24", "swept": None, "hosts": 1},
-        {"network": "192.168.30.0/24", "swept": None, "hosts": 0},
+        {"network": "10.0.0.0/24", "swept": None, "hosts": 0},
     ]
 
     await _ingest(hass, supervisor_user, netscan_result=[host], netscan_networks=["192.168.20.0/24"])
@@ -336,8 +336,8 @@ async def test_status_says_which_networks_were_swept_and_removal_is_audited(
 
     with patch.object(runtime.audit, "async_log") as audit_log:
         connection = _owner()
-        await _call(hass, "ws_netscan_network_remove", connection, network="192.168.30.0/24")
-        await _call(hass, "ws_netscan_network_remove", connection, network="192.168.30.0/24")
+        await _call(hass, "ws_netscan_network_remove", connection, network="10.0.0.0/24")
+        await _call(hass, "ws_netscan_network_remove", connection, network="10.0.0.0/24")
     assert runtime.store.settings[CONF_NETSCAN_EXTRA_NETWORKS] == ["192.168.20.0/24"]
     assert audit_log.call_count == 1
     assert connection.send_error.call_args.args[1] == "not_found"

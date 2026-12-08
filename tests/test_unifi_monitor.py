@@ -9,7 +9,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import Unauthorized
-from pytest_homeassistant_custom_component.common import (
+from homeassistant.util import dt as dt_util
+from pytest_homeassistant.common import (
     MockConfigEntry,
     async_capture_events,
     async_fire_time_changed,
@@ -109,7 +110,7 @@ def test_ignore_rules_match_side_and_severity() -> None:
     rules = compile_ignore_rules(
         [
             {"cidr": "203.0.113.0/24", "match": "src", "severities": ["low"]},
-            {"cidr": "192.168.1.50", "match": "dst"},
+            {"cidr": "10.0.0.50", "match": "dst"},
             {"cidr": "not a network"},
             "junk",
         ]
@@ -117,8 +118,8 @@ def test_ignore_rules_match_side_and_severity() -> None:
     assert len(rules) == 2
     low_from_scanner = {"severity": "low", "src": {"ip": "203.0.113.9"}, "dst": {"ip": "192.168.1.5"}}
     high_from_scanner = {**low_from_scanner, "severity": "high"}
-    to_nas = {"severity": "high", "src": {"ip": "198.51.100.1"}, "dst": {"ip": "192.168.1.50"}}
-    from_nas = {"severity": "high", "src": {"ip": "192.168.1.50"}, "dst": {"ip": "198.51.100.1"}}
+    to_nas = {"severity": "high", "src": {"ip": "198.51.100.1"}, "dst": {"ip": "10.0.0.50"}}
+    from_nas = {"severity": "high", "src": {"ip": "10.0.0.50"}, "dst": {"ip": "198.51.100.1"}}
     assert is_ignored(low_from_scanner, rules) is True
     assert is_ignored(high_from_scanner, rules) is False
     assert is_ignored(to_nas, rules) is True
@@ -138,8 +139,8 @@ async def entry(hass: HomeAssistant) -> MockConfigEntry:
     return config_entry
 
 
-def _threat(n: int, **over: Any) -> dict[str, Any]:
-    row = {"id": f"t{n}", "ts": NOW + n, "severity": "high", "action": "block", "signature": "ET X",
+def _threat(n: int, base: int = NOW, **over: Any) -> dict[str, Any]:
+    row = {"id": f"t{n}", "ts": base + n, "severity": "high", "action": "block", "signature": "ET X",
            "signature_id": 1, "category": "Exploit", "src": {"ip": "198.51.100.7", "mac": None, "country": "NL"},
            "dst": {"ip": "192.168.1.5", "mac": "aa:bb:cc:00:00:01", "country": None}, "source": SOURCE_V2}
     row.update(over)
@@ -187,9 +188,18 @@ async def test_cycle_records_threats_fires_events_and_audits_high(
     runtime.store.async_update_settings(
         unifi_threat_ignore_rules=[{"cidr": "203.0.113.0/24", "match": "src", "severities": []}]
     )
+    # The cycle prunes by the wall clock once time.monotonic() passes
+    # PRUNE_EVERY_SECONDS, so rows stamped at the fixed NOW (a date over a year
+    # old) survived only on hosts up for less than an hour, such as a fresh CI
+    # runner, and were pruned as past retention everywhere else. Stamping them a
+    # minute before the real clock keeps them inside retention on any host.
+    base = int(dt_util.utcnow().timestamp() * 1000) - 60_000
     reader = _Reader(
-        ThreatFetch(rows=[_threat(1), _threat(2, severity="low"), _threat(3, src={"ip": "203.0.113.4"})], source=SOURCE_V2),
-        ThreatFetch(rows=[_threat(2, severity="low")], source=SOURCE_V2),
+        ThreatFetch(
+            rows=[_threat(1, base), _threat(2, base, severity="low"), _threat(3, base, src={"ip": "203.0.113.4"})],
+            source=SOURCE_V2,
+        ),
+        ThreatFetch(rows=[_threat(2, base, severity="low")], source=SOURCE_V2),
     )
     monitor = UniFiMonitor(hass, runtime.store, runtime.secrets, runtime.unifi_history,
                            inventory=runtime.inventory, audit=MagicMock(), reader=reader)
@@ -213,7 +223,7 @@ async def test_cycle_records_threats_fires_events_and_audits_high(
 
         status2 = await monitor.async_run_cycle()
     # The second read starts after the stored cursor, and a repeat is not re-fired.
-    assert reader.windows[1][0] == NOW + 3 + 1
+    assert reader.windows[1][0] == base + 3 + 1
     assert status2["threats_new"] == 0
     assert len(events) == 2
 
