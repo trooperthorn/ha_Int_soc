@@ -88,6 +88,11 @@ class Command:
         self.verified = verified
 
 
+# The running configuration on a UniFi device, read with cat over SSH. It is a
+# path on the remote device; nothing here creates or opens a local temporary
+# file, so bandit B108 does not apply.
+_DEVICE_SYSTEM_CFG = "/tmp/system.cfg"  # nosec B108
+
 # Every file the allowlist is permitted to read, in full.
 #
 # This set exists because of what the credential actually is. The key the
@@ -105,7 +110,7 @@ READABLE_PATHS = frozenset(
     {
         "/proc/uptime",
         "/etc/board.info",
-        "/tmp/system.cfg",
+        _DEVICE_SYSTEM_CFG,
         "/etc/persistent/cfg/mgmt",
         "/var/log/messages",
         # The gateway's Threat Management runtime configuration. Read together

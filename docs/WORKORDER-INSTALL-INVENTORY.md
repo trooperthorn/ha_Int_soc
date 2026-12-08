@@ -2,7 +2,7 @@
 
 **Repo:** `trooperthorn/ha_Int_soc` (`~/repos/ha_Int_soc`)
 **Target module:** `custom_components/ha_soc/unused_installs.py` (extend; do not rewrite)
-**Raised:** 2026-09-22, from a live audit of El Rancho Assist (HA 2026.9.3)
+**Raised:** 2026-09-22, from a live audit of the owner's install (HA 2026.9.3)
 **Type:** Feature — new hygiene checks + a reporting surface
 **Prerequisite:** Invoke the `ha-dev-current` skill before writing any code. All core/HACS API shapes must be looked up against the local clones, not recalled.
 

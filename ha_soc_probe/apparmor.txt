@@ -39,21 +39,34 @@ profile ha_soc_probe flags=(attach_disconnected,mediate_deleted) {
   # requests. NET_RAW was only ever present as a Docker default; no Probe
   # service is known to use it, and the rule below stays until the
   # reduced capability test in docs/operations.md has passed on a device.
-  # SETUID/SETGID are for s6-setuidgid dropping the port scanner to nobody
-  # and for snmpd dropping to its separate ha_soc_snmp account; neither
-  # regains privilege afterwards.
+  # SETUID/SETGID are for s6-setuidgid dropping the port scanner to nobody,
+  # for the syslog receiver dropping itself to nobody (setgroups, setgid,
+  # setuid) after it binds its socket, and for snmpd dropping to its
+  # separate ha_soc_snmp account; none of them regains privilege afterwards.
   capability net_admin,
   capability net_raw,
   # snmpd opens the explicitly configured UDP/161 listener as root, then
   # drops to ha_soc_snmp. A non-standard high port follows the same path.
+  # The syslog receiver binds its configured UDP port as root the same way,
+  # so an owner-chosen port below 1024 works, then drops to nobody. A port
+  # change makes it exit so s6 restarts it as root to bind again.
   capability net_bind_service,
   capability setuid,
   capability setgid,
-  # The Net-SNMP persistent directory and its createUser file stay
-  # root-owned and carry the ha_soc_snmp group, so the daemon account can
-  # rewrite the localized key database while this profile still needs no
-  # dac_override or fowner. Setting that group is the one chown.
+  # snmpd itself chowns its persistent directory to ha_soc_snmp at every
+  # start and, once dropped, rewrites the localized key database as a
+  # daemon-owned 0600 file. The SNMP supervisor hands both back to
+  # root:ha_soc_snmp before every start, rewrite and delete, which is what
+  # lets this profile go without dac_override, dac_read_search and fowner:
+  # root reads that file again at the next start, and can replace or
+  # delete it when credentials rotate or SNMP is disabled.
   capability chown,
+  # The SNMP supervisor stops snmpd after snmpd has dropped to
+  # ha_soc_snmp, and signalling a process of another uid needs CAP_KILL.
+  # Without it the stop on credential rotation or disable fails with
+  # EPERM, and snmpd keeps answering with the retired credentials. The
+  # supervisor tests liveness through /proc, not with signals.
+  capability kill,
 
   # s6 sends the services TERM on stop; the run scripts' timers signal
   # their own children. The receive rule carries no peer condition because

@@ -4,6 +4,7 @@ a threshold, or when a specific user's risk sensor goes critical).
 """
 from __future__ import annotations
 
+import homeassistant.util.dt as dt_util
 from homeassistant.components.sensor import SensorEntity, SensorStateClass
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.device_registry import DeviceEntryType
@@ -34,6 +35,7 @@ async def async_setup_entry(
             OpenDetectionsSensor(runtime),
             UsersAtRiskSensor(runtime),
             *(NetworkDeviceCountSensor(runtime, key) for key in NETWORK_COUNT_SENSORS),
+            UniFiThreats24hSensor(runtime),
         ]
     )
 
@@ -114,6 +116,34 @@ class NetworkDeviceCountSensor(_BaseSocSensor):
     @property
     def native_value(self) -> int:
         return self._runtime.inventory.counts()[self._key]
+
+
+class UniFiThreats24hSensor(_BaseSocSensor):
+    """Threat events the UniFi monitor stored in the last 24 hours, ignored ones excluded.
+
+    A count only: the rows name clients by address and MAC, and entity state is
+    readable by every user and automation. Unavailable while the monitor is off,
+    so a zero always means "watched and quiet", never "not looking".
+    """
+
+    _attr_translation_key = "unifi_threats_24h"
+    _attr_icon = "mdi:shield-alert"
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_unique_id = f"{DOMAIN}_unifi_threats_24h"
+
+    async def async_added_to_hass(self) -> None:
+        self._unsub = async_dispatcher_connect(
+            self.hass, f"{SIGNAL_UPDATE}_unifi_history", self._handle_update
+        )
+
+    @property
+    def available(self) -> bool:
+        return self._runtime.unifi_monitor.enabled
+
+    @property
+    def native_value(self) -> int:
+        since = int(dt_util.utcnow().timestamp() * 1000) - 86_400_000
+        return self._runtime.unifi_history.threats_count_since(since)
 
 
 class PostureScoreSensor(_BaseSocSensor):
