@@ -87,7 +87,7 @@ def test_snmp_validators_reject_weak_or_wildcard_values() -> None:
             snmp_ip_address(value)
     # snmpd's udp6:[addr]:port endpoint and the Probe's check carry no zone index,
     # and a link-local address cannot be bound without one.
-    for value in ("fe80::1", "fe80::b94c:5bef:ad2b:31e5%enp89s0", "fd00::1%eth0"):
+    for value in ("fe80::1", "fe80::1234:5678:9abc:def0%eth0", "fd00::1%eth0"):
         with pytest.raises(vol.Invalid, match="link-local or zone-scoped"):
             snmp_ip_address(value)
     with pytest.raises(vol.Invalid):
