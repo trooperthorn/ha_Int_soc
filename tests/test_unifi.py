@@ -919,13 +919,13 @@ async def test_protect_status_counts_online_cameras(
 async def test_protect_camera_deep_link_and_fields(
     hass: HomeAssistant, store: HaSocData, secrets: HaSocSecretStore
 ) -> None:
-    store.async_update_settings(unifi_protect_host="192.168.30.2")
+    store.async_update_settings(unifi_protect_host="192.0.2.2")
     await secrets.async_set("unifi_protect_api_key", "k")
     cameras = [
         {
-            "id": "68ebc36300ac5703e40232d0",
+            "id": "000000000000000000000001",
             "name": "Front Door",
-            "ip": "192.168.30.50",
+            "ip": "192.0.2.50",
             "mac": "AA:BB:CC:11:22:33",
             "isRecording": True,
             "lastRing": 1_690_000_000,
@@ -938,8 +938,8 @@ async def test_protect_camera_deep_link_and_fields(
 
     cam = out["cameras"][0]
     # The exact deep-link format the user asked for.
-    assert cam["link"] == "https://192.168.30.2/protect/dashboard/devices/68ebc36300ac5703e40232d0"
-    assert cam["ip"] == "192.168.30.50"
+    assert cam["link"] == "https://192.0.2.2/protect/dashboard/devices/000000000000000000000001"
+    assert cam["ip"] == "192.0.2.50"
     assert cam["mac"] == "aa:bb:cc:11:22:33"
     assert cam["is_recording"] is True
     assert cam["last_ring"] == 1_690_000_000
@@ -969,7 +969,7 @@ def test_normalize_event_smart_detection_and_plate() -> None:
         "thumbnail": "thumbtoken",
         "metadata": {"licensePlate": {"name": "ABC1234"}},
     }
-    row = _normalize_event(raw, "https://192.168.30.2")
+    row = _normalize_event(raw, "https://192.0.2.2")
     assert row["type"] == "smartDetectZone"
     assert row["smart_detect_types"] == ["vehicle", "licensePlate"]
     assert row["score"] == 92
@@ -977,7 +977,7 @@ def test_normalize_event_smart_detection_and_plate() -> None:
     assert row["license_plate"] == "ABC1234"
     assert row["thumbnail"] is True
     # A token (not a URL) links to the camera's console page.
-    assert row["thumbnail_link"] == "https://192.168.30.2/protect/dashboard/devices/cam1"
+    assert row["thumbnail_link"] == "https://192.0.2.2/protect/dashboard/devices/cam1"
 
 
 async def test_protect_official_event_subscription_notice_still_returns_cameras(

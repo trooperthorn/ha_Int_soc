@@ -51,20 +51,20 @@ def test_normalize_group() -> None:
 
 def test_normalize_client_flags_default_group_only() -> None:
     names = {0: "Default", 3: "IoT"}
-    scoped = _normalize_client({"client": "192.168.50.10", "groups": [3]}, names)
+    scoped = _normalize_client({"client": "203.0.113.10", "groups": [3]}, names)
     assert scoped["group_names"] == ["IoT"]
     assert scoped["default_group_only"] is False
 
-    unscoped = _normalize_client({"client": "192.168.50.11", "groups": [0]}, names)
+    unscoped = _normalize_client({"client": "203.0.113.11", "groups": [0]}, names)
     assert unscoped["default_group_only"] is True
 
 
 def test_client_matches_cidr() -> None:
-    assert _client_matches_cidr("192.168.50.10", "192.168.50.0/24") is True
-    assert _client_matches_cidr("192.168.60.10", "192.168.50.0/24") is False
+    assert _client_matches_cidr("10.0.0.10", "10.0.0.0/24") is True
+    assert _client_matches_cidr("10.0.1.10", "10.0.0.0/24") is False
     # A MAC/hostname/interface client id never matches an IP-shaped CIDR.
-    assert _client_matches_cidr("aa:bb:cc:dd:ee:ff", "192.168.50.0/24") is False
-    assert _client_matches_cidr(":eth0", "192.168.50.0/24") is False
+    assert _client_matches_cidr("aa:bb:cc:dd:ee:ff", "10.0.0.0/24") is False
+    assert _client_matches_cidr(":eth0", "10.0.0.0/24") is False
 
 
 async def test_overview_unconfigured(hass: HomeAssistant, store: HaSocData, secrets: HaSocSecretStore) -> None:
@@ -92,7 +92,7 @@ async def test_overview_auth_rejected(
 async def test_overview_full_snapshot_and_logout(
     hass: HomeAssistant, store: HaSocData, secrets: HaSocSecretStore, aioclient_mock
 ) -> None:
-    store.async_update_settings(pihole_host="pi.hole", pihole_iot_cidr="192.168.50.0/24")
+    store.async_update_settings(pihole_host="pi.hole", pihole_iot_cidr="203.0.113.0/24")
     await secrets.async_set(CONF_PIHOLE_API_KEY, "app-password")
 
     aioclient_mock.post(
@@ -119,7 +119,7 @@ async def test_overview_full_snapshot_and_logout(
         "https://pi.hole/api/clients",
         json={
             "clients": [
-                {"client": "192.168.50.0/24", "groups": [5]},
+                {"client": "203.0.113.0/24", "groups": [5]},
                 {"client": "192.168.1.10", "groups": [0]},
             ]
         },
@@ -147,7 +147,7 @@ async def test_overview_full_snapshot_and_logout(
         "unique_domains": 300,
     }
     assert {g["name"] for g in out["groups"]} == {"Default", "IoT"}
-    assert out["iot_cidr"] == "192.168.50.0/24"
+    assert out["iot_cidr"] == "203.0.113.0/24"
     assert out["iot_clients_scoped"] is True  # the /24 entry has a non-default group
     assert out["top_blocked_domains"] == [{"domain": "telemetry.example.com", "count": 42}]
     assert out["recent_blocked"] == ["ads.example.com"]
@@ -168,7 +168,7 @@ async def test_overview_iot_cidr_with_no_matching_client_is_unscoped(
     """No client entry at all for the IoT subnet means every device on it
     falls through to Pi-hole's global Default group — reported as
     unscoped, the same as an entry that explicitly names only group 0."""
-    store.async_update_settings(pihole_host="pi.hole", pihole_iot_cidr="192.168.50.0/24")
+    store.async_update_settings(pihole_host="pi.hole", pihole_iot_cidr="203.0.113.0/24")
     await secrets.async_set(CONF_PIHOLE_API_KEY, "app-password")
 
     aioclient_mock.post(

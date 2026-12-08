@@ -48,7 +48,7 @@ def _flow(n: int, **over: Any) -> dict[str, Any]:
         "protocol": "TCP",
         "service": "HTTP",
         "in": {"network_name": "IoT"},
-        "source": {"ip": "192.168.30.27", "port": 51000 + n, "mac": "AA:BB:CC:00:00:01", "region": None},
+        "source": {"ip": "192.0.2.27", "port": 51000 + n, "mac": "AA:BB:CC:00:00:01", "region": None},
         "destination": {"ip": "203.0.113.9", "port": 80, "region": "NL"},
         "ips": {"signature_id": 2010935, "advanced_information": "ET POLICY test", "category_name": "Policy"},
     }
@@ -66,7 +66,7 @@ def test_normalize_flow_maps_fields() -> None:
         "signature": "ET POLICY test",
         "signature_id": 2010935,
         "category": "Policy",
-        "src": {"ip": "192.168.30.27", "port": 51001, "mac": "aa:bb:cc:00:00:01", "country": None},
+        "src": {"ip": "192.0.2.27", "port": 51001, "mac": "aa:bb:cc:00:00:01", "country": None},
         "dst": {"ip": "203.0.113.9", "port": 80, "mac": None, "country": "NL"},
         "proto": "TCP",
         "service": "HTTP",
@@ -117,14 +117,14 @@ def test_normalize_block_row() -> None:
             "kind": "threat",
             "time": "2025-12-06T05:46:40+00:00",
             "severity": "VERY_HIGH",
-            "source": {"address": "192.168.30.27", "mac": "aa:bb:cc:00:00:01"},
+            "source": {"address": "192.0.2.27", "mac": "aa:bb:cc:00:00:01"},
             "destination": {"address": "2001:db8::1", "mac": None},
         }
     )
     assert row is not None
     assert row["id"] == "ssh-65f0" and row["severity"] == "high" and row["action"] == "block"
     assert row["signature"] is None and row["category"] == "THREAT_BLOCKED_KNOWN_SOURCE_CLIENT"
-    assert row["src"]["ip"] == "192.168.30.27" and row["dst"]["ip"] == "2001:db8::1"
+    assert row["src"]["ip"] == "192.0.2.27" and row["dst"]["ip"] == "2001:db8::1"
     assert row["source"] == SOURCE_SSH
     assert normalize_block_row({"kind": "firewall", "time": "2025-12-06T05:46:40+00:00"}) is None
 

@@ -49,7 +49,7 @@ NETWORK_INFO = {
     ("address", "kind"),
     [
         ("203.0.113.7", "public"),
-        ("192.168.1.2", "private"),
+        ("192.168.0.2", "private"),
         ("10.9.8.7", "private"),
         ("172.16.0.1", "private"),
         ("172.32.0.1", "public"),

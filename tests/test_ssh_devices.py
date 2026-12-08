@@ -560,13 +560,13 @@ def test_only_the_parsed_commands_carry_an_analysis() -> None:
         0,
         None,
         'stahtd_dump_event(): {"message_type":"STA_ASSOC_TRACKER","event_type":"failure",'
-        '"mac":"c4:5b:be:6a:fe:6f","vap":"wifi0ap6","wpa_auth_failures": "1",'
+        '"mac":"02:00:00:00:00:a3","vap":"wifi0ap6","wpa_auth_failures": "1",'
         '"avg_rssi": "-78","auth_rssi": "-74"}',
     )
     assert log["analysis"]["kind"] == "ap_log"
     assert log["analysis"]["wireless_activity"] is True
     (client,) = log["analysis"]["clients"]
-    assert client["mac"] == "c4:5b:be:6a:fe:6f"
+    assert client["mac"] == "02:00:00:00:00:a3"
     assert client["last_stage"] == "WPA handshake"
 
 
@@ -586,9 +586,9 @@ def test_the_gateway_reads_are_allowlisted_and_read_only() -> None:
 
 
 def test_the_daemon_token_is_redacted() -> None:
-    text = '{\n    "logging_threat_event": true,\n    "token": "12e96e70e4a491d1f7a7e960"\n}'
+    text = '{\n    "logging_threat_event": true,\n    "token": "0123456789abcdef01234567"\n}'
     masked = sd.redact_output(text)
-    assert "12e96e70e4a491d1f7a7e960" not in masked
+    assert "0123456789abcdef01234567" not in masked
     assert '"token": "[redacted]"' in masked
     assert '"logging_threat_event": true' in masked
 
@@ -606,20 +606,20 @@ async def test_a_passing_ips_config_read_is_remembered_and_a_failed_one_is_not(
 
     fake_ssh["outputs"][sd.IPS_CONFIG_ARGV] = (FULL, "", 0)
     result = await sd.async_run_commands(
-        hass, runtime.store, runtime.secrets, "192.168.254.254", ["ips_config"], username="ubnt"
+        hass, runtime.store, runtime.secrets, "203.0.113.254", ["ips_config"], username="ubnt"
     )
     (row,) = result["results"]
     assert row["state"] == sd.STATE_PASS
     assert row["analysis"]["mode"] == "prevent"
     assert "not-the-real-token" not in row["stdout"]
     remembered = sd.ips_posture(runtime.store)
-    assert remembered["host"] == "192.168.254.254"
+    assert remembered["host"] == "203.0.113.254"
     assert remembered["posture"]["mode"] == "prevent"
     assert "not-the-real-token" not in repr(remembered)
 
     fake_ssh["outputs"][sd.IPS_CONFIG_ARGV] = ("", "cat: no such file", 1)
     await sd.async_run_commands(
-        hass, runtime.store, runtime.secrets, "192.168.254.254", ["ips_config"], username="ubnt"
+        hass, runtime.store, runtime.secrets, "203.0.113.254", ["ips_config"], username="ubnt"
     )
     assert sd.ips_posture(runtime.store)["posture"]["mode"] == "prevent"
 
