@@ -44,5 +44,5 @@
     "asyncssh>=2.24.0,<3"
   ],
   "single_config_entry": true,
-  "version": "2026.12.08.1"
+  "version": "2026.12.08.2"
 }
