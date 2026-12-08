@@ -137,8 +137,21 @@ async def test_overview_full_snapshot(
         },
     )
     aioclient_mock.get(
+        "https://dns.local/api/apps/list",
+        json={
+            "response": {
+                "apps": [
+                    {
+                        "name": "Query Logs (Sqlite)",
+                        "dnsApps": [{"classPath": "QueryLogsSqlite.App", "isQueryLogger": True}],
+                    }
+                ]
+            }
+        },
+    )
+    aioclient_mock.get(
         "https://dns.local/api/logs/query",
-        json={"response": {"entries": [{"qName": "ads.example.com"}]}},
+        json={"response": {"entries": [{"qname": "ads.example.com"}]}},
     )
 
     out = await async_technitium_overview(hass, store, secrets)
@@ -162,3 +175,6 @@ async def test_overview_full_snapshot(
     # Token rides as a query parameter on every call; no session/auth call is made.
     gets = [c for c in aioclient_mock.mock_calls if c[0] == "GET"]
     assert all("token=good-token" in str(c[1]) for c in gets)
+    urls = {c[1].path: c[1].query for c in gets}
+    assert urls["/api/zones/records/get"]["domain"] == "home.arpa"
+    assert urls["/api/logs/query"]["classPath"] == "QueryLogsSqlite.App"
