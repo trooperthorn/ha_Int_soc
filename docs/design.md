@@ -369,7 +369,7 @@ The derived posture is the one thing a run persists. It is category names, CIDR 
 `crash_forensics.py` answers a question nothing else on the box can: did
 the previous run stop cleanly? A heartbeat file rewritten on an interval,
 plus a marker written once on `EVENT_HOMEASSISTANT_STOP`, is the whole
-detector — heartbeat newer than the marker (or no marker at all) means
+detector: a heartbeat newer than the marker (or no marker at all) means
 the stop was unclean. See `docs/decisions.md` ("Crash forensics") for why
 this is a file this integration controls rather than a Supervisor-exposed
 flag, and `docs/CRASH-FORENSICS.md` for the full behaviour, classification
@@ -806,7 +806,7 @@ Rationale moved out of individual tests:
 - test_resource_watchdog `test_ws_clear_hard_limit` provides no add-on stub and no Supervisor because a clear is exempt from the installed check.
 - test_scanner_extraction_rules confirms that a key in a constant and a Store subclass are invisible to rule (d), the documented evasion avenue; HaSocStore relies on that shape and is not special-cased.
 - test_security_health leaves the elkm1 entry NOT_LOADED because forcing LOADED makes teardown import `elkm1_lib`.
-- test_crash_forensics uses an autouse fixture to `rmtree` `<config>/ha_soc/` before and after every test in the module, because `hass.config.path(...)` in this harness resolves to a fixed directory under the installed `pytest_homeassistant_custom_component` package rather than a fresh per-test `tmp_path`; without the cleanup, bundle directories one test writes (especially the retention test, which deliberately creates eleven) are still on disk for the next test in the same run.
+- test_crash_forensics uses an autouse fixture to `rmtree` `<config>/ha_soc/` before and after every test in the module, because `hass.config.path(...)` resolves to the one config directory the whole test session shares (tests/conftest.py) rather than a fresh per-test `tmp_path`; without the cleanup, bundle directories one test writes (especially the retention test, which deliberately creates eleven) are still on disk for the next test in the same run.
 
 ## Unverified
 

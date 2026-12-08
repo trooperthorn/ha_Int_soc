@@ -78,6 +78,11 @@ class _BaseSocSensor(SensorEntity):
             self._unsub()
 
     @callback
+    def async_entity_id_changed(self, old_entity_id: str) -> None:
+        # Nothing here is keyed on the entity_id, so a rename applies in place.
+        super().async_entity_id_changed(old_entity_id)
+
+    @callback
     def _handle_update(self, *_args) -> None:
         self.async_write_ha_state()
 
@@ -112,6 +117,12 @@ class NetworkDeviceCountSensor(_BaseSocSensor):
         self._unsub = async_dispatcher_connect(
             self.hass, f"{SIGNAL_UPDATE}_inventory", self._handle_update
         )
+
+    @callback
+    def async_entity_id_changed(self, old_entity_id: str) -> None:
+        # Core only counts the opt-in on this class or a subclass of it, because
+        # this class overrides async_added_to_hass itself.
+        super().async_entity_id_changed(old_entity_id)
 
     @property
     def native_value(self) -> int:

@@ -20,10 +20,10 @@ from unittest.mock import MagicMock, patch
 import aiohttp
 import pytest
 import voluptuous as vol
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from homeassistant.auth.const import GROUP_ID_ADMIN
-from homeassistant.components.hassio.const import DATA_COMPONENT
+from homeassistant.components.hassio.handler import KEY_SUPERVISOR_PASSTHROUGH_CLIENT
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.exceptions import Unauthorized
 
@@ -112,12 +112,12 @@ async def entry(hass: HomeAssistant, supervisor_user) -> MockConfigEntry:
 @pytest.fixture
 def app_running(hass: HomeAssistant, monkeypatch):
     """The app installed, started, and answering its info call."""
-    hass.data[DATA_COMPONENT] = _FakeHassio(
+    hass.data[KEY_SUPERVISOR_PASSTHROUGH_CLIENT] = _FakeHassio(
         {"state": "started", "hostname": "3fd1bd45-ha-soc-terminal", "version": "2026.09.10.5", "options": {"session_recording": True}}
     )
     monkeypatch.setattr(tm, "_installed_addon", lambda _hass: dict(ADDONS["addons"][0]))
     monkeypatch.setattr(tm, "is_hassio", lambda _hass: True)
-    return hass.data[DATA_COMPONENT]
+    return hass.data[KEY_SUPERVISOR_PASSTHROUGH_CLIENT]
 
 
 @pytest.fixture

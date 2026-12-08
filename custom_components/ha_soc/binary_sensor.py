@@ -39,6 +39,11 @@ class SuspiciousActivityBinarySensor(BinarySensorEntity):
             self._unsub()
 
     @callback
+    def async_entity_id_changed(self, old_entity_id: str) -> None:
+        # Nothing here is keyed on the entity_id, so a rename applies in place.
+        super().async_entity_id_changed(old_entity_id)
+
+    @callback
     def _handle_update(self, *_args) -> None:
         self.async_write_ha_state()
 

@@ -10,10 +10,9 @@ No developer blog post announced it; the import simply fails, which broke the
 Logs view, crash forensics, observe push, and the Terminal app info on
 2026.12.0.
 
-The floor in hacs.json is 2026.9.0 and the test harness is built from core
-2026.10.4, where only the old key exists, so the older location stays as a
-fallback in this one place (the same pattern as probe.py's supervisor user
-lookup). Verified against core 2026.12.0 (hassio/handler.py, the
+The floor in hacs.json is 2026.12.0 and the tests run on core 2026.12.0; the
+older location stays as a fallback in this one place for a manual install on
+an older core (the same pattern as probe.py's supervisor user lookup). Verified against core 2026.12.0 (hassio/handler.py, the
 ``KEY_SUPERVISOR_PASSTHROUGH_CLIENT`` singleton) and 2026.10.4
 (hassio/const.py, ``DATA_COMPONENT``).
 """

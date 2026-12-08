@@ -8051,7 +8051,6 @@ function(e){return(t,s,i)=>((e,t,s)=>(s.configurable=!0,s.enumerable=!0,Reflect.
             <p>The Settings tab is available to the account owner only.</p></div>`;default:return V`<ha-soc-dashboard-view .hass=${this.hass} .customizeMode=${e}></ha-soc-dashboard-view>`}}};gc.styles=a`
     :host {
       display: block;
-      background: var(--primary-background-color);
       min-height: 100vh;
       container-type: inline-size;
     }

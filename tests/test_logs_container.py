@@ -1,8 +1,8 @@
 """Tests for logs.py's container (add-on / Core / Supervisor / host) log access.
 
 The Supervisor is never present in this harness, so the transport is faked at
-the same boundary logs.py uses for the real thing: hass.data[DATA_COMPONENT]
-.send_command. What these tests pin down is the part that must not regress:
+the same boundary logs.py uses for the real thing: the passthrough client's
+send_command, stored under hass.data[KEY_SUPERVISOR_PASSTHROUGH_CLIENT]. What these tests pin down is the part that must not regress:
 slug validation against the Supervisor's own add-on list (the slug is
 interpolated into a Supervisor URL), ANSI stripping, and the tail-cap.
 """
@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from homeassistant.components.hassio.const import DATA_COMPONENT
+from homeassistant.components.hassio.handler import KEY_SUPERVISOR_PASSTHROUGH_CLIENT
 from homeassistant.core import HomeAssistant
 
 from custom_components.ha_soc import logs as logs_mod
@@ -46,7 +46,7 @@ def supervisor(hass: HomeAssistant, monkeypatch):
     """A pretend Supervisor install with two add-ons."""
     hass.config.components.add("hassio")
     fake = _FakeHassio()
-    hass.data[DATA_COMPONENT] = fake
+    hass.data[KEY_SUPERVISOR_PASSTHROUGH_CLIENT] = fake
     monkeypatch.setattr(
         logs_mod,
         "_addons_by_slug",
@@ -153,7 +153,7 @@ async def test_list_boots_accepts_response_envelope(hass: HomeAssistant, supervi
     async def _send(path, method="get", return_text=False, timeout=None, params=None):
         return {"result": "ok", "data": {"boots": {"0": "a", "-1": "b"}}}
 
-    hass.data[DATA_COMPONENT] = SimpleNamespace(send_command=_send)
+    hass.data[KEY_SUPERVISOR_PASSTHROUGH_CLIENT] = SimpleNamespace(send_command=_send)
     result = await async_list_boots(hass)
     assert result["boots"] == [0, -1]
 
@@ -194,7 +194,7 @@ async def test_fetch_non_text_response_is_an_error(hass: HomeAssistant, supervis
     async def _send(path, method="get", return_text=False, timeout=None, params=None):
         return {"unexpected": "json"}
 
-    hass.data[DATA_COMPONENT] = SimpleNamespace(send_command=_send)
+    hass.data[KEY_SUPERVISOR_PASSTHROUGH_CLIENT] = SimpleNamespace(send_command=_send)
     result = await async_fetch_container_log(hass, "core")
     assert result["available"] is False
     assert "non-text" in result["error"]

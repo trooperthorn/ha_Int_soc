@@ -252,6 +252,18 @@ Install HA SOC Terminal from the repository's app store entry and start it (it d
 
 SFTP: set `sftp_authorized_keys` and `sftp_enabled` in the app's options, map a host port to container port 2222 under the app's Network settings, restart the app, and read the host key fingerprint from its log. If the log says "bad ownership or modes for chroot directory", the configuration directory is not root-owned or is group or world writable, which sshd refuses by design; fix the ownership on the host rather than the config. Client: `sftp -P <host port> root@<home assistant address>`.
 
+### Terminal app reduced capability test
+
+The source review (security.md, "Terminal app capabilities and multicast, reviewed for Supervisor 2026.12") found no use of `NET_RAW`, `MKNOD`, `AUDIT_WRITE` or `SETFCAP`; this procedure is the device-side proof and has not been run yet. The open question is sshd and `AUDIT_WRITE`. It needs Supervisor 2026.09.3 or newer and `ha` CLI 5.1.0 or newer.
+
+1. The feature flags apply to the whole installation: every app whose container is created while they are on, by a restart or an update, gets the reduced set. `app_reduced_capabilities` drops `MKNOD`, `AUDIT_WRITE` and `SETFCAP`; `app_drop_net_raw` drops `NET_RAW`. Turn both on: `ha supervisor options --feature-flag app_drop_net_raw=true --feature-flag app_reduced_capabilities=true`. `ha supervisor info` shows the state of the flags.
+2. Set `sftp_enabled` and `sftp_authorized_keys`, map a host port to 2222 as above, and restart HA SOC Terminal. Capabilities are fixed when a container is created, and a restart recreates it.
+3. Open a terminal session from the HA SOC panel and run `grep CapBnd /proc/self/status`. The developer blog post gives `00000000000405fb` for an app that requests nothing, which this app does.
+4. From another machine, `sftp -P <host port> root@<home assistant address>`, then `ls`, `put` a scratch file, `get` it back and `rm` it. A login that succeeds answers the open question: sshd does not need `AUDIT_WRITE`.
+5. Read the app log for the line that records the accepted key and for `Operation not permitted` or an error that names audit, and the host log (`ha host logs`) for AppArmor denials naming `ha_soc_terminal`. Also run one command from the panel's one-shot run, which uses the 7682 listener.
+6. Only if the login fails and the log points at the audit record: add `AUDIT_WRITE` to `privileged` in `config.yaml` and `capability audit_write,` to `apparmor.txt`, because the profile denies the capability too, and record the result in decisions.md.
+7. To go back, set both flags to `false` and restart the app. A backup restored onto a new installation does not carry the flags and runs with the new defaults.
+
 ## Probe add-on
 
 ### Privileges and options (config.yaml)
@@ -312,7 +324,7 @@ Run `scripts/ha_soc_verify_supervisor.sh` from the Terminal & SSH or Advanced SS
 
 ## CI and release
 
-- requirements-test.txt pins the harness, which brings Home Assistant core 2026.2.3; the home-assistant-frontend pin must match the version in that core's `package_constraints.txt`, so bump both in the same change (work plan section 7). The live Core is 2026.8.3; D-16 suggests bumping the harness pin next sprint.
+- requirements-test.txt pins the harness, `pytest-homeassistant` 2026.12.0, which core publishes from its own `packages/pytest-homeassistant` with the version number of the core release and which pins `homeassistant` to that release; requirements-core.txt names the same core. The home-assistant-frontend and aiohasupervisor pins must equal the lines in that core's `package_constraints.txt`, so all of them move in one change; Dependabot groups `homeassistant`, `pytest-homeassistant` and `home-assistant-frontend` for that reason. test.yml fails unless the installed `homeassistant` and `pytest-homeassistant` are 2026.12.0 and Python is 3.14.2 or later, the floor core 2026.12 requires. Never install the community `pytest-homeassistant-custom-component` next to it: it stopped at core 2026.10.4 and supplies overlapping fixtures. pytest.ini carries the settings the harness README asks for, including `-p no:respx`. The suite runs on Linux only (the harness imports `fcntl`); on Windows use a Python 3.14 virtual environment in WSL.
 - The hacs/action digest in validate.yml is bumped deliberately when the weekly run starts failing on new HACS requirements; the hassfest digest likewise tracks head of master.
 - Bandit runs at `-ll` over `custom_components/ha_soc` with B104 skipped.
 - The compliance evidence artifact is retained 90 days on GitHub; `COMPLIANCE_ADMIN_TOKEN` (optional, fine-grained, read-only, Administration-read) makes the immutable-releases setting observable. The "Reject incomplete collection" step fails the run when the pack is partial or records a control deviation, after the artifact is uploaded.
@@ -326,7 +338,6 @@ Operational claims carried from code comments that were not re-verified in this 
 - const.py:128-129: `DEFAULT_UNIFI_VERIFY_SSL` is "the same default Home Assistant's own official UniFi integration uses".
 - const.py:336-337: "The user asked for '30-60 seconds'" for the firewall test window.
 - const.py:309-310: "the add-on truncates to this same length before sending (head -c in the run script)".
-- .github/workflows/test.yml:37: "The harness pin brings Home Assistant core 2026.2.3"; requirements-test.txt was not inspected by the pass that recorded it.
 - ha_soc_probe/rootfs/etc/services.d/ha_soc_probe/run (pre-edit line 49): the probe secret "was found at 0644" on the first live verification run, a historical observation behind the chmod.
 
 ## View visibility on YAML dashboards
