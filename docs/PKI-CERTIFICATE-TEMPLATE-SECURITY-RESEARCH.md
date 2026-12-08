@@ -5,9 +5,11 @@ Status: **deployment deferred by the owner on 2026-09-01**.
 The current self-signed certificates and the local Home Assistant HTTP access
 remain documented exceptions. This file records a research boundary, not an
 authorization to create templates, enroll certificates, change trust stores,
-or enable TLS. The intended Microsoft AD CS namespace is
-`net.secretsquirrel.club`; no private key, certificate, credential, internal
-host inventory, or CA configuration belongs in this repository.
+or enable TLS. The intended Microsoft AD CS namespace is the owner's internal
+Active Directory DNS namespace, written here as `corp.example` so that the
+real name stays out of a public repository; no private key, certificate,
+credential, internal host inventory, or CA configuration belongs in this
+repository.
 
 ## Questions the later design must answer
 

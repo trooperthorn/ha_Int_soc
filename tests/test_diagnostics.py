@@ -23,7 +23,7 @@ async def test_diagnostics_redacts_secrets_and_hosts(hass: HomeAssistant) -> Non
     store = entry.runtime_data.store
     # Secrets go through the secret store (their only home since SEC-1);
     # the host stays an ordinary, privacy-redacted setting.
-    store.async_update_settings(unifi_network_host="192.168.30.2")
+    store.async_update_settings(unifi_network_host="192.0.2.2")
     await entry.runtime_data.secrets.async_set("github_token", "ghp_supersecret123")
     await entry.runtime_data.secrets.async_set(
         "unifi_network_api_key", "unifi-key-value"
@@ -33,7 +33,7 @@ async def test_diagnostics_redacts_secrets_and_hosts(hass: HomeAssistant) -> Non
 
     dumped = json.dumps(diag)
     assert "ghp_supersecret123" not in dumped
-    assert "192.168.30.2" not in dumped
+    assert "192.0.2.2" not in dumped
     assert "unifi-key-value" not in dumped
 
     settings = diag["settings"]
