@@ -1408,5 +1408,8 @@ async def test_overview_reports_data_limits(
         "devices_truncated": False,
         "devices_partial_error": None,
         "device_details_skipped": 2,
+        "ssid_details_skipped": 0,
+        "site_count": 1,
+        "site_name": "Default",
     }
     assert o["acl"]["truncated"] is False

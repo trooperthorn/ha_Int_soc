@@ -8,6 +8,7 @@ import {
   DetectionThresholdTable,
   DiscoveredCandidate,
   HaSocSettings,
+  UniFiThreatIgnoreRule,
   SecurityOverview,
   discoverContainerCandidates,
   fetchDetectionThresholds,
@@ -132,6 +133,95 @@ export class HaSocSettingsView extends LitElement {
 
   private async _resetThresholds() {
     this._thresholds = await resetDetectionThresholds(this.hass);
+  }
+
+  // One rule per line: "CIDR [src|dst|either] [high,medium,low,unknown]".
+  private _formatIgnoreRules(rules: UniFiThreatIgnoreRule[] | undefined): string {
+    return (rules ?? [])
+      .map((r) => [r.cidr, r.match, r.severities.join(",")].filter(Boolean).join(" "))
+      .join("\n");
+  }
+
+  private _parseIgnoreRules(text: string): UniFiThreatIgnoreRule[] {
+    return text
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line && !line.startsWith("#"))
+      .map((line) => {
+        const [cidr, match, severities] = line.split(/\s+/);
+        return {
+          cidr,
+          match: (match || "either") as UniFiThreatIgnoreRule["match"],
+          severities: (severities ? severities.split(",").filter(Boolean) : []) as UniFiThreatIgnoreRule["severities"],
+        };
+      });
+  }
+
+  private _renderUniFiMonitor(s: HaSocSettings) {
+    return html`
+      <h4 style="margin:16px 0 4px;">Background monitor</h4>
+      <p class="muted" style="font-size:12.5px;margin-top:0;">
+        Polls the console with the read key to record IPS threat events and client connects,
+        disconnects and roams, kept in their own history file. Threat events fire
+        <code>ha_soc_unifi_threat</code>; client events fire only for devices you watch in
+        Network Devices. Off by default; each poll is three to five requests to the console.
+      </p>
+      <label class="settings-row">
+        <span>Record threat events and client presence</span>
+        <input
+          type="checkbox"
+          .checked=${!!s.unifi_monitor_enabled}
+          @change=${(e: Event) => this._update("unifi_monitor_enabled", (e.target as HTMLInputElement).checked)}
+        />
+      </label>
+      <label class="settings-row">
+        <span>
+          Poll interval (seconds)
+          <span class="muted" style="display:block;font-size:11.5px;">30 to 600.</span>
+        </span>
+        <input
+          type="number"
+          min="30"
+          max="600"
+          .value=${String(s.unifi_monitor_interval ?? 60)}
+          @change=${(e: Event) =>
+            this._update("unifi_monitor_interval", Number((e.target as HTMLInputElement).value))}
+        />
+      </label>
+      <label class="settings-row">
+        <span>
+          Keep history for (days)
+          <span class="muted" style="display:block;font-size:11.5px;">7 to 90. Counts are capped as well.</span>
+        </span>
+        <input
+          type="number"
+          min="7"
+          max="90"
+          .value=${String(s.unifi_history_retention_days ?? 30)}
+          @change=${(e: Event) =>
+            this._update("unifi_history_retention_days", Number((e.target as HTMLInputElement).value))}
+        />
+      </label>
+      <label class="settings-row" style="align-items:flex-start;">
+        <span>
+          Threat ignore rules
+          <span class="muted" style="display:block;font-size:11.5px;"
+            >One per line: an address or CIDR, then optionally <code>src</code>, <code>dst</code> or
+            <code>either</code> (the default), then optionally severities such as <code>low,medium</code>
+            (all when left out). A matching event is still stored, marked ignored, but fires no event and
+            is left out of the counts. Up to 50 rules.</span
+          >
+        </span>
+        <textarea
+          rows="4"
+          style="min-width:260px;font-family:var(--ha-font-family-code, monospace);"
+          placeholder="203.0.113.0/24 src low"
+          .value=${this._formatIgnoreRules(s.unifi_threat_ignore_rules)}
+          @change=${(e: Event) =>
+            this._update("unifi_threat_ignore_rules", this._parseIgnoreRules((e.target as HTMLTextAreaElement).value))}
+        ></textarea>
+      </label>
+    `;
   }
 
   // Applies immediately like every other tab's toggles; a staged-only change would not survive a tab switch.
@@ -888,9 +978,9 @@ export class HaSocSettingsView extends LitElement {
             <span class="tag enforced">enforced</span> Allow suggestion write-back
             <span class="muted" style="display:block;font-size:11.5px;"
               >Lets the owner apply a Network Security suggestion (disable a broad ACL rule or
-              Firewall Policy) from the panel. Uses the separate write key below, never the
-              read key; each apply is audited and read back from the controller. Off by
-              default.</span
+              Firewall Policy) and contain a client (create, then later delete, marked firewall
+              policies and ACL rules for its MAC) from the panel. Uses the separate write key
+              below, never the read key; each change is audited. Off by default.</span
             >
           </span>
           <input
@@ -919,6 +1009,7 @@ export class HaSocSettingsView extends LitElement {
               this._update("unifi_network_verify_ssl", (e.target as HTMLInputElement).checked)}
           />
         </label>
+        ${this._renderUniFiMonitor(s)}
       </details>
 
       <details class="card" ?open=${this._isOpen("unifi-protect")} @toggle=${(e: Event) => this._onToggle("unifi-protect", e)}>

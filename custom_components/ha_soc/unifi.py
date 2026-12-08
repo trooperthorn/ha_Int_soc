@@ -57,7 +57,15 @@ _MAX_PAGES = 15
 _MAX_BODY_BYTES = 8 * 1024 * 1024
 # Caps the per-device detail fan-out for a huge install.
 _MAX_DEVICE_DETAILS = 50
-# Local Integration API contract only; do not add private-controller fallback paths.
+# Caps the per-SSID detail fan-out the same way.
+_MAX_BROADCAST_DETAILS = 50
+# Detail requests in flight at once, shared by the device and SSID fan-outs, so
+# one panel load cannot open a hundred requests against the console together.
+_DETAIL_CONCURRENCY = 8
+# Local Integration API contract only; do not add private-controller fallback
+# paths here. The one recorded exception, the controller's v2 traffic-flows read
+# for threat events, lives in unifi_threats.py and nowhere else
+# (docs/decisions.md, "UniFi threat events").
 _ACL_ENDPOINT_SUFFIXES = ("acl-rules",)
 
 _HOST_KEYS = (
@@ -85,7 +93,15 @@ _FAILING_STATES = frozenset(
 
 class UniFiError(Exception):
     """Any failure talking to a UniFi console - surfaced to the UI as a
-    reachable=False overview with a human-readable reason, never a raw stack."""
+    reachable=False overview with a human-readable reason, never a raw stack.
+
+    ``status`` is the HTTP status when the console answered with one, so a
+    caller can tell "this route does not take that body" (400, 405, 422) from
+    "this key may not use this route" (401, 403) without parsing the text."""
+
+    def __init__(self, message: str, *, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 def _first(obj: dict[str, Any], *keys: str, default: Any = None) -> Any:
@@ -306,8 +322,9 @@ async def _get(hass: HomeAssistant, conn: _Conn, path: str) -> Any:
 async def _request(
     hass: HomeAssistant, conn: _Conn, method: str, path: str, body: Any = None
 ) -> Any:
-    """One authenticated request; the write methods exist only for the
-    suggestion write-back and are reached solely through a write connection."""
+    """One authenticated request. The write methods serve the suggestion
+    write-back and client containment (unifi_containment.py) and are reached
+    solely through a write connection; the threat reader's one POST is a read."""
     session = async_get_clientsession(hass, verify_ssl=conn.verify_ssl)
     url = f"{conn.base_url}{path}"
     headers = {"X-API-KEY": conn.api_key, "Accept": "application/json"}
@@ -324,9 +341,9 @@ async def _request(
                         "The console returned an unexpected redirect; refusing to follow it."
                     )
                 if resp.status in (401, 403):
-                    raise UniFiError("Authentication failed — check the API key.")
+                    raise UniFiError("Authentication failed — check the API key.", status=resp.status)
                 if resp.status == 404:
-                    raise UniFiError(f"Endpoint not found ({path}).")
+                    raise UniFiError(f"Endpoint not found ({path}).", status=404)
                 resp.raise_for_status()
                 if (
                     resp.content_length is not None
@@ -336,11 +353,16 @@ async def _request(
                 raw = await resp.content.read(_MAX_BODY_BYTES + 1)
                 if len(raw) > _MAX_BODY_BYTES:
                     raise UniFiError("The console response is too large to process.")
+                # The spec documents DELETE's 200 with no body; a read must still carry JSON.
+                if not raw.strip() and method.upper() != "GET":
+                    return None
                 return json.loads(raw)
     except UniFiError:
         raise
     except asyncio.TimeoutError as err:
         raise UniFiError("Timed out reaching the UniFi console.") from err
+    except aiohttp.ClientResponseError as err:
+        raise UniFiError(f"Could not reach the UniFi console: {err}", status=err.status) from err
     except aiohttp.ClientError as err:
         raise UniFiError(f"Could not reach the UniFi console: {err}") from err
     except ValueError as err:  # bad/again-not-JSON body
@@ -436,8 +458,24 @@ async def _get_paginated(hass: HomeAssistant, conn: _Conn, path: str) -> _RowLis
     return out
 
 
-async def _resolve_site_id(hass: HomeAssistant, conn: _Conn) -> str:
-    """First site's id. Most home installs have exactly one ("default")."""
+@dataclass(frozen=True)
+class _Site:
+    """The site HA SOC reads, and how many the key can see.
+
+    Only the first site is read. ``count`` lets the overview say so when the
+    console holds more than one, rather than presenting one site as the whole
+    estate. ``reference`` is the legacy short name ("default") that the
+    controller's v2 routes take in place of the Integration API's UUID.
+    """
+
+    id: str
+    name: str | None
+    reference: str | None
+    count: int
+
+
+async def _resolve_site(hass: HomeAssistant, conn: _Conn) -> _Site:
+    """First site, with its name and the number of sites the key can see."""
     payload = await _get(hass, conn, "/sites")
     sites = _rows(payload)
     if not sites:
@@ -447,7 +485,19 @@ async def _resolve_site_id(hass: HomeAssistant, conn: _Conn) -> str:
     site_id = _first(site, "id", "_id", "siteId", "name")
     if not site_id:
         raise UniFiError("Could not determine the UniFi site id.")
-    return str(site_id)
+    name = _first(site, "name", "desc", "description")
+    reference = _first(site, "internalReference", "internal_reference")
+    return _Site(
+        id=str(site_id),
+        name=str(name) if name else None,
+        reference=str(reference) if reference else None,
+        count=len(sites),
+    )
+
+
+async def _resolve_site_id(hass: HomeAssistant, conn: _Conn) -> str:
+    """First site's id. Most home installs have exactly one ("default")."""
+    return (await _resolve_site(hass, conn)).id
 
 
 def _hosts_from_value(value: Any) -> list[str]:
@@ -872,7 +922,8 @@ async def _fetch_broadcast_rows(
     try:
         rows = await _get_paginated(hass, conn, f"/sites/{site_id}/wifi/broadcasts")
     except UniFiError:
-        return []
+        return _RowList()
+    gate = asyncio.Semaphore(_DETAIL_CONCURRENCY)
 
     async def _one(row: dict[str, Any]) -> dict[str, Any]:
         bid = _first(row, "id", "_id")
@@ -881,12 +932,16 @@ async def _fetch_broadcast_rows(
         if not bid or not _ID_RE.match(str(bid)):
             return row
         try:
-            detail = await _get(hass, conn, f"/sites/{site_id}/wifi/broadcasts/{bid}")
+            async with gate:
+                detail = await _get(hass, conn, f"/sites/{site_id}/wifi/broadcasts/{bid}")
         except UniFiError:
             return row
         return {**row, **detail} if isinstance(detail, dict) else row
 
-    return list(await asyncio.gather(*(_one(r) for r in rows)))
+    head = rows[:_MAX_BROADCAST_DETAILS]
+    out = _RowList(list(await asyncio.gather(*(_one(r) for r in head))) + rows[_MAX_BROADCAST_DETAILS:])
+    out.detail_truncated = max(0, len(rows) - _MAX_BROADCAST_DETAILS)
+    return out
 
 
 def _broadcast_map(rows: list[dict[str, Any]]) -> dict[str, str]:
@@ -904,9 +959,15 @@ async def _fetch_device_details(
     hass: HomeAssistant, conn: _Conn, site_id: str, devices: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
     """Enrich devices from the two documented per-device routes; each request
-    is independent and non-fatal."""
+    is independent and non-fatal. At most _DETAIL_CONCURRENCY requests are in
+    flight at once."""
+    gate = asyncio.Semaphore(_DETAIL_CONCURRENCY)
 
     async def _one(dev: dict[str, Any]) -> dict[str, Any]:
+        async with gate:
+            return await _one_unbounded(dev)
+
+    async def _one_unbounded(dev: dict[str, Any]) -> dict[str, Any]:
         did = _first(dev, "id", "_id", "deviceId")
         # Same token check as the broadcast detail: a response-supplied id
         # must be a plain token before it becomes part of a request path.
@@ -1682,6 +1743,9 @@ async def async_network_overview(
             "devices_truncated": False,
             "devices_partial_error": None,
             "device_details_skipped": 0,
+            "ssid_details_skipped": 0,
+            "site_count": None,
+            "site_name": None,
         },
         # The controller version that answered this snapshot; None when the
         # console did not answer or is not configured.
@@ -1760,7 +1824,8 @@ async def _fill_network_from_api(
     separate from the overview assembly so the core in-memory enrichment can
     run whether or not this path succeeded."""
     try:
-        site_id = await _resolve_site_id(hass, conn)
+        site = await _resolve_site(hass, conn)
+        site_id = site.id
         result["site_id"] = site_id
         clients_raw = await _get_paginated(hass, conn, f"/sites/{site_id}/clients")
         devices_raw = await _get_paginated(hass, conn, f"/sites/{site_id}/devices")
@@ -1784,6 +1849,10 @@ async def _fill_network_from_api(
         "devices_truncated": bool(getattr(devices_raw, "truncated", False)),
         "devices_partial_error": getattr(devices_raw, "partial_error", None),
         "device_details_skipped": int(getattr(devices_raw, "detail_truncated", 0)),
+        "ssid_details_skipped": int(getattr(broadcast_rows, "detail_truncated", 0)),
+        # Only the first site is read; a count above one is shown in the panel.
+        "site_count": site.count,
+        "site_name": site.name,
     }
     network_map = await _fetch_network_map(hass, conn, site_id)
     if not network_map and core_snap is not None:

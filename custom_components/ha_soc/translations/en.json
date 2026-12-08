@@ -78,6 +78,9 @@
       },
       "network_devices_offline": {
         "name": "Watched network devices offline"
+      },
+      "unifi_threats_24h": {
+        "name": "UniFi threats (24 hours)"
       }
     },
     "binary_sensor": {

@@ -56,6 +56,8 @@ from .resource_watchdog import ResourceWatchdog
 from .observe_push import DATA_QUEUE_CARRY, ObservePusher, SnapshotCollector
 from .store import HaSocData
 from .syslog_export import SyslogExporter
+from .unifi_history import UniFiHistory
+from .unifi_monitor import UniFiMonitor
 from .users import LiveSessionRegistry, UsersManager
 from .vulns import DeviceVulnerabilityTracker
 from .websocket_api import async_register_websocket_api
@@ -101,6 +103,8 @@ class HaSocRuntimeData:
     terminal: TerminalSessions
     crash_forensics: CrashForensics
     observe: ObservePusher
+    unifi_history: UniFiHistory
+    unifi_monitor: UniFiMonitor
     _stopped: bool = field(default=False, init=False, repr=False)
 
     async def async_stop_services(self) -> None:
@@ -132,6 +136,7 @@ class HaSocRuntimeData:
             ("resource watchdog", self.watchdog.async_stop),
             ("resource watchdog history", self.watchdog.async_flush_history),
             ("Observe push", self.observe.async_stop),
+            ("UniFi monitor", self.unifi_monitor.async_stop),
         ):
             await self._stop_one(label, stop, max(deadline - loop.time(), 0.1))
         await self._stop_one("store", self.store.async_flush, None)
@@ -242,6 +247,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: HaSocConfigEntry) -> boo
     entry.async_on_unload(
         async_dispatcher_connect(hass, SIGNAL_UNIFI_WAN, inventory.async_note_wan_address)
     )
+    unifi_history = UniFiHistory(hass)
+    await unifi_history.async_load()
+    unifi_monitor = UniFiMonitor(
+        hass, store, secrets, unifi_history, inventory=inventory, audit=audit
+    )
     detections = DetectionEngine(hass, store, audit=audit, users=users, inventory=inventory)
     watchdog = ResourceWatchdog(hass, store, audit)
     terminal = TerminalSessions(hass, audit, secrets)
@@ -273,6 +283,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: HaSocConfigEntry) -> boo
         terminal=terminal,
         crash_forensics=crash_forensics,
         observe=observe,
+        unifi_history=unifi_history,
+        unifi_monitor=unifi_monitor,
     )
 
     # Registered before anything starts: core runs these callbacks when this setup
@@ -288,6 +300,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HaSocConfigEntry) -> boo
     async def _async_flush_history_on_stop(_event: Event) -> None:
         await entry.runtime_data.watchdog.async_flush_history()
         await inventory.async_flush()
+        await unifi_history.async_flush()
 
     entry.async_on_unload(
         hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP, _async_flush_history_on_stop)
@@ -306,6 +319,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: HaSocConfigEntry) -> boo
     crash_forensics.async_start(entry)
     # Off by default: a no-op unless the owner enabled it and filled in the options.
     await observe.async_start(entry)
+    # Ticks always; a cycle runs only while the owner has the monitor on.
+    unifi_monitor.async_start()
 
     async_register_websocket_api(hass)
     async_register_probe_service(hass, store, audit, secrets, inventory)
