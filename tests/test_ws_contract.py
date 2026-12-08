@@ -33,6 +33,8 @@ from pathlib import Path
 from typing import Any
 
 import voluptuous as vol
+from homeassistant.components.websocket_api import DOMAIN as WS_DOMAIN
+from homeassistant.core import HomeAssistant
 
 from custom_components.ha_soc import websocket_api as ha_soc_ws
 
@@ -226,3 +228,32 @@ def test_entity_remap_client_payload_matches_schema() -> None:
         assert not missing, (
             f"ha_soc/entity_remap/apply payload is missing required keys {sorted(missing)}"
         )
+
+
+async def test_every_declared_command_is_registered(hass: HomeAssistant) -> None:
+    """A handler that carries the websocket_command decorator but is missing
+    from the tuple in async_register_websocket_api is unreachable: core
+    answers unknown_command. The schema checks above read the decorated
+    handlers, not the registered ones, so they cannot see that gap. It
+    shipped for ha_soc/logs/boots, and because the panel treats a failed
+    boots call as "only the running boot", the Logs tab's boot selector never
+    appeared. This test registers the commands into core's own registry and
+    requires every declared command to be there."""
+    declared = {
+        handler._ws_command: name
+        for name, handler in vars(ha_soc_ws).items()
+        if isinstance(getattr(handler, "_ws_command", None), str)
+    }
+    # Guard the guard: an empty discovery would make the comparison vacuous.
+    assert "ha_soc/logs/boots" in declared
+
+    ha_soc_ws.async_register_websocket_api(hass)
+    registered = set(hass.data[WS_DOMAIN])
+
+    unregistered = sorted(
+        f"{declared[command]} ({command})" for command in set(declared) - registered
+    )
+    assert not unregistered, (
+        "handlers declared in websocket_api.py but never registered: "
+        + ", ".join(unregistered)
+    )
