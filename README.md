@@ -87,7 +87,12 @@ URL a parser actually needs stays visible.
   across every dashboard, labeled `enforced` or `cosmetic` on every toggle -
   because `lovelace/config` has no permission check at all; visibility
   changes what a user's UI renders, never what their account can fetch.
-- **HACS Updates**: a card on the Integration Security view that forces HACS
+  YAML dashboards, views without a URL path, and the flags of the legacy
+  built-in default are shown read-only with the reason; `require_admin` and
+  `show in sidebar` are written through core's own dashboard command. The
+  table "What can and cannot be changed, and why" in docs/security.md lists
+  every control, and why group policies cannot be changed at all.
+- **HACS / Marketplace Updates**: a card on the Integration Security view that forces HACS
   (the Marketplace on Home Assistant 2026.11 and newer) to re-check every
   downloaded repository now and installs everything
   pending in one confirmed, audited, owner-only action, through the same
@@ -95,6 +100,10 @@ URL a parser actually needs stays visible.
   on its own schedule, which made keeping many custom integrations current a
   manual round of clicks. A Core restart is still needed afterwards, and the
   card says so. HACS that is absent or rate-limited is reported as such.
+  Each install is checked afterwards: a repository whose installed version
+  did not change is reported as failed. Update entities left disabled by the
+  Marketplace's migration from HACS are flagged, skipped with the reason,
+  and can be re-enabled from the card (owner-only, audited).
 - **Integration Security Scanner**: static AST/regex analysis of every
   installed integration's source (core and custom) for security
   anti-patterns (disabled TLS verification, `shell=True` injection risk,
@@ -209,7 +218,8 @@ URL a parser actually needs stays visible.
   client unless the owner enables suggestion write-back in Settings with a
   separate write-scoped key, and then the only actions are disabling a
   broad ACL rule or Firewall Policy from the Suggested changes tab, each
-  confirmed, audited, and read back. See below.
+  confirmed, audited, and read back, and releasing a client containment
+  (below). See below.
 - **Host Probe (optional add-on)**: real listening-port visibility on the
   Home Assistant host itself, via the optional companion
   [HA SOC Probe](ha_soc_probe/) add-on. See below.
@@ -239,6 +249,26 @@ URL a parser actually needs stays visible.
   the gateway does not persist, the Suricata signature behind a block, is
   reported as absent rather than guessed; the verified facts are in
   [`docs/UNIFI-LOCAL-API-CONTRACT.md`](docs/UNIFI-LOCAL-API-CONTRACT.md).
+- **UniFi monitor (optional, off by default)**: polls the console on an
+  interval you choose (60 seconds by default) to keep a history of IPS threat
+  events, with signature, category, ports and country, and of client
+  connects, disconnects, roams and wired moves, in its own file with an age
+  and size cap. Threat events come from the controller's private v2
+  `traffic-flows` read, the one recorded exception to the documented-API rule;
+  when the console refuses it the gateway's SSH block log stands in and the
+  panel says the view is degraded. It fires `ha_soc_unifi_threat` on the event
+  bus (with ignore rules by address and severity), fires client events only
+  for devices you watch, counts the last 24 hours in a sensor, and ships a
+  notification blueprint. History is owner-only.
+- **Client containment (owner-only, write-back only)**: cuts one client off
+  the internet, off the rest of its zone, or both (quarantine), with firewall
+  policies and a switch ACL rule matched on its MAC, created through the
+  documented Integration API with the write key. Preview shows the exact
+  rules before anything is written; apply moves them ahead of any earlier
+  ALLOW, reads the order back, and rolls back on any failure; every object is
+  marked, release deletes only marked objects, and the console's own rules are
+  the record, so a containment changed in the UniFi UI shows as such. The
+  gateway, UniFi devices and this server itself are refused.
 - **Terminal**: a recorded bash terminal in the panel that executes only on
   this server, in the optional `ha_soc_terminal` app from this repository.
   The app has no ingress and no host port; the panel is the only door, behind
@@ -286,7 +316,14 @@ URL a parser actually needs stays visible.
   storage dashboards and helpers get JSON snapshots under
   `.storage/ha_soc_remap/` (kept 30 days), and a YAML file containing
   `!secret` or `!include` is refused as "manual edit required" because a
-  rewrite would inline the include destructively. A
+  rewrite would inline the include destructively. References that other
+  integrations keep in their own configuration (a lock manager's lock, a
+  ventilation controller's source sensors, Alarmo's sensor list) are found
+  too and reported with the exact location; Apply never rewrites them, the
+  owner can rewrite a config-entry location one at a time, and Alarmo's are
+  changed in Alarmo. A disabled entity counts as broken, because it has no
+  state, and **Check before disabling** lists what still uses each entity
+  before a (bulk) disable. A
   Spook-inspired proactive sweep also surfaces broken references as a
   dashboard donut and a Repairs issue without anyone needing to search
   for a specific entity first, see below for the full sweep, which now
@@ -457,11 +494,17 @@ custom_components/ha_soc/
 ├── probe.py  - optional HA SOC Probe add-on detection + result ingestion
 ├── peripherals.py  - USB/serial device visibility (Local Peripherals tab)
 ├── entity_remap.py  - find/fix broken entity_id references (Entity ReMap tab)
+├── integration_refs.py  - read-only walkers for references in other integrations'
+│                           config entries and storage (Alarmo) used by Entity ReMap
 ├── dashboard_files.py  - read/overwrite YAML under <config>/dashboards (Dashboard Files tab)
 ├── config_ledger.py  - UniFi configuration baseline + drift (Network Security tab)
 ├── ssh_devices.py  - read-only SSH collection from UniFi devices (Device SSH card)
 ├── unifi_ips.py  - gateway Threat Management posture and block log parsers, and
 │                           the IDS coverage findings (Network Security tab)
+├── unifi_threats.py  - IPS threat events from the v2 traffic-flows read, SSH fallback
+├── unifi_history.py  - the UniFi history file: threats, client events, presence
+├── unifi_monitor.py  - the opt-in background monitor, its bus events and sensor feed
+├── unifi_containment.py  - client containment: plan, apply, release, list
 ├── terminal.py  - the Terminal app's pairing service and the per-session proxy to
 │                           its terminal server (Terminal workspace)
 ├── config_hygiene.py  - Spook-inspired broken-reference sweep (service/device/area/
@@ -830,7 +873,8 @@ included, whatever `access_level` says: no other account can attempt a
 takeover or a change that ends with the platform unreachable. A
 non-owner admin sees a one-line "owner only" note where the card would
 be. The same reasoning (recorded decision D-23) makes
-`entity_remap/apply` and sidebar policy pushes owner-only outright, and
+`entity_remap/apply`, `entity_remap/rewrite_entry_reference` and sidebar
+policy pushes owner-only outright, and
 makes deactivating, deleting, or revoking the sessions of an
 admin-group account owner-only, while admins keep routine management of
 non-admin users.
@@ -984,9 +1028,11 @@ integration, not the network, and it's surfaced with a banner at the top.
 
 The **Network Security** tab is the security-audit surface for your UniFi
 Firewall Policies and ACL rules, the Home Assistant server's own exposure,
-and Pi-hole's DNS-level view of the IoT network, all read-only, all
-advisory. Nothing on this tab ever edits a UniFi rule or policy, toggles
-Pi-hole blocking, or reassigns a Pi-hole client to a group.
+and Pi-hole's DNS-level view of the IoT network, read-only and advisory
+unless the owner turns on write-back. Nothing on this tab toggles Pi-hole
+blocking or reassigns a Pi-hole client to a group; with write-back on, the
+owner can disable one broad rule from a suggestion and release a client
+containment listed under Active Containments.
 
 **Firewall Policies and ACL Rules are two genuinely separate UniFi
 resources, not two names for the same feature.** This was confirmed against
@@ -1270,8 +1316,36 @@ is that fix, built from scratch against Home Assistant's own APIs:
   filter, switch_as_x, trend, history_stats, statistics, mold_indicator -
   every field name verified against the installed package, not guessed)
   are rewritten directly. Template helpers, and any other config entry
-  that merely *mentions* the entity_id in its stored data, get the same
-  detect-only treatment as templated automation fields.
+  that merely *mentions* the entity_id inside a template in a locator
+  field, get the same detect-only treatment as templated automation fields.
+- **Other integrations' configuration (config entry data and options)**:
+  any value that parses as an entity_id, anywhere in another integration's
+  stored data or options, is reported with its location
+  (`data.lock_entity_id`, `options.outdoor_temp_entities[0]`). This is the
+  class that broke keymaster, ventilation_assistant and Alarmo after a
+  bulk rename and disable: Home Assistant never updates those values, and
+  the integration keeps running against an entity with no state. Nothing
+  under a credential-shaped key (`password`, `api_key`, `access_token`,
+  `pin`, `code` and the like) is read at all, and only entity_id-shaped
+  values are ever returned, so a secret never reaches a result, a log line
+  or a backup. Apply never rewrites these, because another integration's
+  configuration is its own; the owner can rewrite one location at a time
+  (same-domain, enabled replacement only, a JSON record of the old and new
+  value written first, the integration reloaded after).
+- **Integration storage (Alarmo)**: Alarmo keeps its sensors, sensor
+  groups and automation targets in its own storage file, not in a config
+  entry. HA SOC reads exactly those fields of `.storage/alarmo.storage`
+  (never its users or their codes) when Alarmo is configured, and reports
+  each dead reference with its area. These are detect-only: change them in
+  Alarmo's own panel. An area in which no enabled sensor still resolves is
+  named in a HIGH Repairs finding, because nothing there can trigger.
+- **Disabled entities**: a reference to a disabled entity is reported as
+  broken with `status: disabled` and who disabled it, because a disabled
+  entity has no state and whatever reads it sees nothing.
+- **Check before disabling**: paste the entity_ids you plan to disable
+  (or call `ha_soc/entity_remap/disable_precheck` from a script) and each
+  one comes back with everything that still uses it and a one-line
+  warning. Nothing is changed.
 
 Nothing here performs an entity registry rename, Entity ReMap only ever
 touches the *consuming* configuration. If the old entity_id should also be

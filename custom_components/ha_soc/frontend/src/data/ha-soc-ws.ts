@@ -519,6 +519,11 @@ export interface HaSocSettings {
   unifi_network_write_enabled: boolean;
   unifi_network_write_api_key?: string | null;
   unifi_network_write_api_key_set?: boolean;
+  // UniFi background monitor: off by default. Interval 30 to 600 s, retention 7 to 90 days.
+  unifi_monitor_enabled?: boolean;
+  unifi_monitor_interval?: number;
+  unifi_history_retention_days?: number;
+  unifi_threat_ignore_rules?: UniFiThreatIgnoreRule[];
   // Sparse per-rule threshold overrides: send only the changed fields, the server merges per field.
   detection_thresholds: Record<string, Record<string, number | boolean>>;
   access_level: AccessLevel;
@@ -568,7 +573,13 @@ export interface HaSocSettings {
     port?: number | null;
     error?: string | null;
     reported_at?: string;
+    // Server-derived: the Probe has not yet reported on the configuration Core now holds.
+    pending?: boolean;
+    // Server-derived: no report within the Probe's heartbeat window, so the fields may be outdated.
+    stale?: boolean;
   } | null;
+  // Why the stored SNMP configuration cannot be served; the Probe is told SNMP is off meanwhile.
+  snmp_config_error?: string | null;
 }
 
 // Mirrors integration_security.py's async_integration_security_overview(): provenance, not safety.
@@ -1028,6 +1039,19 @@ export interface WifiJoinReport {
   absent_available: boolean;
 }
 
+// A capped or partial fetch is labelled rather than passed off as the whole site.
+export interface NetworkDataLimits {
+  clients_truncated: boolean;
+  clients_partial_error: string | null;
+  devices_truncated: boolean;
+  devices_partial_error: string | null;
+  device_details_skipped: number;
+  ssid_details_skipped?: number;
+  // Only the first site is read; a count above one means other sites are not shown.
+  site_count?: number | null;
+  site_name?: string | null;
+}
+
 export interface NetworkOverview {
   configured: boolean;
   reachable: boolean;
@@ -1049,6 +1073,8 @@ export interface NetworkOverview {
   failing_endpoint_count: number;
   generated_at: string;
   protect: ProtectStatus;
+  // What the snapshot could not deliver; mirrors unifi.py's data_limits.
+  data_limits?: NetworkDataLimits;
   // Subnet picker for the Firewall Rules builder (Scanner tab); name + CIDR only.
   networks: { name: string; ip_subnet: string | null }[];
 }
@@ -1231,7 +1257,26 @@ export interface HaLogEntry {
 }
 
 // Mirrors entity_remap.py's async_find_references()/async_apply_remap(); nothing implies a fix until apply returns.
-export type EntityRemapKind = "automation" | "script" | "scene" | "dashboard" | "helper" | "other";
+// "integration" is another integration's config entry (rewritten only per location, on request);
+// "storage" is an integration's own storage file such as Alarmo's (never rewritten).
+export type EntityRemapKind =
+  | "automation"
+  | "script"
+  | "scene"
+  | "dashboard"
+  | "helper"
+  | "integration"
+  | "storage"
+  | "other";
+
+export interface EntityRemapLocation {
+  // Present on config-entry locations: the exact path rewriteEntryReference sends back.
+  path?: (string | number)[];
+  label: string;
+  rewritable: boolean;
+  // Storage locations: false when the referencing item is switched off inside the integration.
+  active?: boolean;
+}
 
 export interface EntityRemapReferenceItem {
   kind: EntityRemapKind;
@@ -1240,6 +1285,17 @@ export interface EntityRemapReferenceItem {
   editable: boolean;
   reason: string | null;
   template_only: boolean;
+  domain?: string;
+  rewritable?: boolean;
+  locations?: EntityRemapLocation[];
+  entry_disabled?: boolean;
+}
+
+// A configured storage source this pass could not read; a result without it is not an all-clear.
+export interface StorageSourceNotRead {
+  domain: string;
+  name: string;
+  error: string | null;
 }
 
 export interface EntityRemapReport {
@@ -1249,24 +1305,93 @@ export interface EntityRemapReport {
   scene: EntityRemapReferenceItem[];
   dashboard: EntityRemapReferenceItem[];
   helper: EntityRemapReferenceItem[];
+  // Optional for older backends.
+  integration?: EntityRemapReferenceItem[];
+  storage?: EntityRemapReferenceItem[];
   other: EntityRemapReferenceItem[];
   total_count: number;
   editable_count: number;
+  rewritable_count?: number;
+  sources_not_read?: StorageSourceNotRead[];
   paths: { automation: string; script: string; scene: string };
 }
 
 export interface EntityRemapApplyResult {
   old_entity_id: string;
   new_entity_id: string;
-  fixed: Record<EntityRemapKind, number>;
+  fixed: Partial<Record<EntityRemapKind, number>>;
   errors: string[];
   // Pre-rewrite snapshot paths under .storage/ha_soc_remap/ (kept 30 days); optional for older backends.
   backups?: string[];
 }
 
+// Mirrors entity_remap.py's async_rewrite_entry_reference(): one location of one config entry.
+export interface EntryReferenceRewriteResult {
+  entry_id: string;
+  domain: string;
+  title: string;
+  location: string;
+  old_entity_id: string;
+  new_entity_id: string;
+  backup: string;
+  reload_scheduled: boolean;
+}
+
 export interface BrokenEntityReference {
   entity_id: string;
-  referenced_by: { kind: string; name: string }[];
+  // "missing": no registry entry and no state; "disabled": a registry entry with disabled_by set.
+  status?: "missing" | "disabled" | null;
+  disabled_by?: string | null;
+  referenced_by: {
+    kind: string;
+    name: string;
+    location?: string;
+    domain?: string;
+    entry_id?: string;
+    active?: boolean;
+  }[];
+}
+
+export interface StorageSourceSummary {
+  domain: string;
+  name: string;
+  readable: boolean;
+  security_relevant: boolean;
+  error: string | null;
+  storage_version: unknown;
+  version_verified: boolean;
+  reference_count: number;
+  // Alarmo areas: enabled sensors and how many of them still resolve.
+  groups: { name: string; active: number; usable: number }[];
+}
+
+export interface EntityReferenceScan {
+  broken: BrokenEntityReference[];
+  sources_not_read?: StorageSourceNotRead[];
+  storage_sources?: StorageSourceSummary[];
+}
+
+// Mirrors entity_remap.py's async_disable_precheck().
+export interface DisablePrecheckEntity {
+  entity_id: string;
+  registry_status: "enabled" | "disabled" | "not_in_registry";
+  disabled_by: string | null;
+  referenced: boolean;
+  reference_count: number;
+  references: {
+    kind: string;
+    name: string;
+    template_only: boolean;
+    locations?: string[];
+    active?: boolean;
+  }[];
+  warning: string | null;
+}
+
+export interface DisablePrecheckResult {
+  entities: DisablePrecheckEntity[];
+  referenced_count: number;
+  sources_not_read: StorageSourceNotRead[];
 }
 
 export interface AccessInfo {
@@ -1364,8 +1489,25 @@ export interface AuditCategoryStats {
 export const fetchAuditCategoryStats = (hass: HomeAssistant) =>
   ws<AuditCategoryStats>(hass, { type: "ha_soc/audit/category_stats" });
 
+// One dashboard as permissions.py lists it. Metadata comes from core's own
+// dashboard item; editable_* say what the matrix may change and
+// read_only_reason says why not ("yaml": core refuses every save on a YAML
+// dashboard; "built_in": the legacy default dashboard has no item, so no flags).
+export interface PermissionsDashboard {
+  id: string | null;
+  url_path: string | null;
+  title: string | null;
+  icon: string | null;
+  mode: string | null;
+  require_admin: boolean | null;
+  show_in_sidebar: boolean | null;
+  editable_flags: boolean;
+  editable_views: boolean;
+  read_only_reason: "yaml" | "built_in" | null;
+}
+
 export const fetchDashboards = (hass: HomeAssistant) =>
-  ws<{ dashboards: Record<string, unknown>[] }>(hass, { type: "ha_soc/permissions/dashboards/list" }).then(
+  ws<{ dashboards: PermissionsDashboard[] }>(hass, { type: "ha_soc/permissions/dashboards/list" }).then(
     (r) => r.dashboards
   );
 
@@ -1375,24 +1517,31 @@ export const fetchDashboardConfig = (hass: HomeAssistant, urlPath: string | null
     url_path: urlPath,
   }).then((r) => r.config);
 
+// everyone writes visible: true; otherwise the listed users, and an empty
+// list writes visible: false (hidden from everyone).
 export const setViewVisibility = (
   hass: HomeAssistant,
   urlPath: string | null,
   viewPath: string,
-  userIds: string[]
+  userIds: string[],
+  everyone = false
 ) =>
   ws(hass, {
     type: "ha_soc/permissions/view_visibility/set",
     url_path: urlPath,
     view_path: viewPath,
     user_ids: userIds,
+    everyone,
   });
 
+// require_admin / show_in_sidebar go through core's own admin command, the
+// same one Settings > Dashboards uses, so core validates and stores them.
+// HA SOC audits the result from the panel registry diff (dashboard_panels_change).
 export const setDashboardFlags = (
   hass: HomeAssistant,
   dashboardId: string,
   flags: { require_admin?: boolean; show_in_sidebar?: boolean }
-) => ws(hass, { type: "ha_soc/permissions/dashboard_flags/set", dashboard_id: dashboardId, ...flags });
+) => ws(hass, { type: "lovelace/dashboards/update", dashboard_id: dashboardId, ...flags });
 
 export const pushSidebarPolicy = (hass: HomeAssistant, userId: string, hiddenPaths: string[]) =>
   ws(hass, {
@@ -1729,10 +1878,32 @@ export const applyEntityRemap = (
     backup_acknowledged: backupAcknowledged,
   });
 
+export const fetchEntityReferenceScan = (hass: HomeAssistant) =>
+  ws<EntityReferenceScan>(hass, { type: "ha_soc/entity_remap/broken_references" });
+
 export const fetchBrokenEntityReferences = (hass: HomeAssistant) =>
-  ws<{ broken: BrokenEntityReference[] }>(hass, { type: "ha_soc/entity_remap/broken_references" }).then(
-    (r) => r.broken
-  );
+  fetchEntityReferenceScan(hass).then((r) => r.broken);
+
+// Owner-only server-side, like apply; every key is vol.Required.
+export const rewriteEntryReference = (
+  hass: HomeAssistant,
+  entryId: string,
+  path: (string | number)[],
+  oldEntityId: string,
+  newEntityId: string,
+  backupAcknowledged: boolean
+) =>
+  ws<EntryReferenceRewriteResult>(hass, {
+    type: "ha_soc/entity_remap/rewrite_entry_reference",
+    entry_id: entryId,
+    path: path,
+    old_entity_id: oldEntityId,
+    new_entity_id: newEntityId,
+    backup_acknowledged: backupAcknowledged,
+  });
+
+export const disablePrecheck = (hass: HomeAssistant, entityIds: string[]) =>
+  ws<DisablePrecheckResult>(hass, { type: "ha_soc/entity_remap/disable_precheck", entity_ids: entityIds });
 
 export const fetchSecurityHealth = (hass: HomeAssistant) =>
   ws<SecurityOverview>(hass, { type: "ha_soc/security_health/list" });
@@ -1753,6 +1924,170 @@ export const applySuggestion = (hass: HomeAssistant, findingId: string) =>
     type: "ha_soc/network_security/suggestion_apply",
     finding_id: findingId,
   });
+
+// --- UniFi history (the background monitor's store; owner-only) ---
+
+export type UniFiThreatSeverity = "high" | "medium" | "low" | "unknown";
+
+export interface UniFiThreatIgnoreRule {
+  cidr: string;
+  match: "src" | "dst" | "either";
+  severities: UniFiThreatSeverity[];
+}
+
+export interface UniFiThreatEndpoint {
+  ip: string | null;
+  port: number | null;
+  mac: string | null;
+  country: string | null;
+}
+
+export interface UniFiThreatRow {
+  id: string;
+  ts: number; // epoch ms
+  severity: UniFiThreatSeverity;
+  action: "alert" | "block" | "unknown";
+  signature: string | null;
+  signature_id: number | null;
+  category: string | null;
+  src: UniFiThreatEndpoint;
+  dst: UniFiThreatEndpoint;
+  proto: string | null;
+  service: string | null;
+  interface: string | null;
+  source: "v2" | "ssh";
+  ignored?: boolean;
+}
+
+export interface UniFiMonitorPoll {
+  at: number;
+  clients_ok?: boolean;
+  clients_error?: string | null;
+  threats_source?: "v2" | "ssh" | null;
+  threats_degraded?: boolean;
+  threats_truncated?: boolean;
+  clients_complete?: boolean;
+  threats_error?: string | null;
+  threats_new?: number;
+  client_events?: number;
+}
+
+export interface UniFiHistorySummary {
+  enabled: boolean;
+  threats_24h: number;
+  threats_by_severity_24h: Record<string, number>;
+  threats_by_action_24h: Record<string, number>;
+  top_sources_24h: { ip: string; count: number }[];
+  client_events_24h: Record<"connected" | "disconnected" | "roamed" | "moved", number>;
+  clients_tracked: number;
+  clients_connected: number;
+  threats_stored: number;
+  client_events_stored: number;
+  oldest_threat_ts: number | null;
+  last_poll: UniFiMonitorPoll | null;
+}
+
+export interface UniFiClientEvent {
+  ts: number; // epoch ms
+  mac: string;
+  kind: "connected" | "disconnected" | "roamed" | "moved";
+  name?: string | null;
+  ssid?: string | null;
+  from_name?: string | null;
+  to_name?: string | null;
+  away_s?: number | null;
+  duration_s?: number | null;
+}
+
+export interface UniFiThreatQuery {
+  since_ms?: number;
+  severity?: UniFiThreatSeverity;
+  action?: "alert" | "block";
+  address?: string;
+  include_ignored?: boolean;
+  limit?: number;
+}
+
+export const fetchUniFiHistorySummary = (hass: HomeAssistant) =>
+  ws<UniFiHistorySummary>(hass, { type: "ha_soc/unifi_history/summary" });
+
+export const fetchUniFiThreats = (hass: HomeAssistant, query: UniFiThreatQuery = {}) =>
+  ws<{ threats: UniFiThreatRow[] }>(hass, { type: "ha_soc/unifi_history/threats", ...query });
+
+export const fetchUniFiClientHistory = (hass: HomeAssistant, mac: string, limit = 200) =>
+  ws<{ mac: string; client: Record<string, unknown> | null; events: UniFiClientEvent[] }>(hass, {
+    type: "ha_soc/unifi_history/client",
+    mac,
+    limit,
+  });
+
+// --- UniFi containment (owner-only; apply and release also need write-back) ---
+
+export type ContainmentPreset = "quarantine" | "no_internet" | "lan_only" | "internet_only";
+
+export interface ContainmentPlanPart {
+  role: string;
+  zone_pair?: [string, string];
+  body: Record<string, unknown>;
+}
+
+export interface ContainmentPlan {
+  mac: string;
+  preset: ContainmentPreset;
+  client: { name: string | null; ip: string; network: string | null; network_id: string | null };
+  zones: { client: { id: string; name: string | null }; external: { id: string; name: string | null } | null };
+  policies: ContainmentPlanPart[];
+  acl_rules: ContainmentPlanPart[];
+  limits: string[];
+  marker: string;
+  undo: string;
+  write_enabled: boolean;
+}
+
+export interface ContainmentObject {
+  id: string;
+  name?: string | null;
+  enabled?: boolean | null;
+  action?: string | null;
+  role?: string;
+}
+
+export interface ContainmentEntry {
+  mac: string;
+  preset: ContainmentPreset;
+  policies: ContainmentObject[];
+  acl_rules: ContainmentObject[];
+  issues: string[];
+  healthy: boolean;
+  client: { name: string | null; ip: string | null } | null;
+}
+
+export interface ContainmentList {
+  available: boolean;
+  error: string | null;
+  containments: ContainmentEntry[];
+  write_enabled: boolean;
+}
+
+// The dry run: reads only, returns the exact request bodies apply would send.
+export const planContainment = (hass: HomeAssistant, mac: string, preset: ContainmentPreset) =>
+  ws<ContainmentPlan>(hass, { type: "ha_soc/unifi_containment/plan", mac, preset });
+
+// Plans again server-side from a fresh read, then writes; rolls back on any failure.
+export const applyContainment = (hass: HomeAssistant, mac: string, preset: ContainmentPreset) =>
+  ws<{ mac: string; preset: ContainmentPreset; policies: ContainmentObject[]; acl_rules: ContainmentObject[]; reordered: string[][]; limits: string[] }>(
+    hass,
+    { type: "ha_soc/unifi_containment/apply", mac, preset },
+  );
+
+export const releaseContainment = (hass: HomeAssistant, mac: string) =>
+  ws<{ mac: string; deleted: ContainmentObject[]; remaining: ContainmentObject[]; errors: string[] }>(hass, {
+    type: "ha_soc/unifi_containment/release",
+    mac,
+  });
+
+export const fetchContainments = (hass: HomeAssistant) =>
+  ws<ContainmentList>(hass, { type: "ha_soc/unifi_containment/list" });
 
 // The calling user's own "Customize" layout for one view, never another user's.
 export const fetchLayout = (hass: HomeAssistant, viewId: string) =>
@@ -2267,15 +2602,17 @@ export const sendTerminalExportEvent = (
   });
 
 
-// --- HACS force refresh and update -------------------------------------------
-// Mirrors hacs_updates.py. Reads are panel-tier; refresh_all and update_all
-// are owner-only server-side regardless of the access setting.
+// --- HACS / Marketplace force refresh and update ------------------------------
+// Mirrors hacs_updates.py. Reads are panel-tier; refresh_all, update_all and
+// enable_update_entities are owner-only server-side regardless of the access
+// setting. On core 2026.12+ the backend reads the built-in Marketplace, which
+// replaced HACS; status.label says which one is in use.
 
 export interface HacsRepositoryRow {
   id: string;
   full_name: string;
-  // The GitHub owner (data.full_name split on "/"), always present, unlike
-  // authors below which is manifest codeowners and often empty.
+  // The GitHub owner (data.full_name split on "/"), lowercased, always
+  // present, unlike authors below which is manifest codeowners and often empty.
   owner: string;
   category: string;
   installed_version: string | null;
@@ -2283,6 +2620,12 @@ export interface HacsRepositoryRow {
   pending_update: boolean;
   entity_id: string | null;
   entity_state: string | null;
+  // The Marketplace migration kept HACS update entities disabled; a disabled
+  // entity has no state, so an install through it would silently do nothing.
+  entity_disabled: boolean;
+  entity_available: boolean;
+  // Why Install skips this row (no entity, disabled, not loaded, unavailable).
+  blocked_reason: string | null;
   in_progress: boolean;
   authors: string[];
   // ISO 8601 release/update timestamp, or null when HACS hasn't populated one.
@@ -2299,8 +2642,11 @@ export interface HacsStatus {
   available: boolean;
   // Why HACS could not be read: not installed, disabled, or not shaped as expected.
   reason: string | null;
+  // "Marketplace" when core's built-in Marketplace is loaded, else "HACS".
+  label: string;
   repositories: HacsRepositoryRow[];
   pending: number;
+  disabled_entities: number;
   last_refresh: string | null;
   last_update: string | null;
   // Persisted owner filter (server-side, owner-only to change).
@@ -2311,6 +2657,11 @@ export interface HacsStatus {
   refresh_done: number;
   refresh_failed: number;
   refresh_started_at: string | null;
+  update_in_progress: boolean;
+  update_total: number;
+  update_done: number;
+  // full_name of the repository being installed now.
+  update_current: string | null;
 }
 
 export interface HacsRefreshResult {
@@ -2323,7 +2674,9 @@ export interface HacsRefreshResult {
 }
 
 export interface HacsUpdateResult {
-  installed: { full_name: string; from: string | null; to: string | null; entity_id: string }[];
+  // Only installs whose installed version actually changed; an install that
+  // returned without changing it is reported under failed.
+  installed: { full_name: string; category: string; from: string | null; to: string | null; entity_id: string }[];
   skipped: { full_name: string; reason: string }[];
   failed: { full_name: string; error: string }[];
   at: string;
@@ -2355,3 +2708,17 @@ export const hacsUpdateAll = (
 
 export const hacsSetOwners = (hass: HomeAssistant, owners: string[]) =>
   ws<HacsStatus>(hass, { type: "ha_soc/hacs/set_owners", owners });
+
+export interface HacsEnableResult {
+  enabled: string[];
+  count: number;
+  // Core reloads the Marketplace this long after the registry write; the
+  // entities have no state until then.
+  reload_after_seconds: number;
+}
+
+export const hacsEnableUpdateEntities = (hass: HomeAssistant, repositoryIds?: string[]) =>
+  ws<HacsEnableResult>(hass, {
+    type: "ha_soc/hacs/enable_update_entities",
+    ...(repositoryIds ? { repository_ids: repositoryIds } : {}),
+  });

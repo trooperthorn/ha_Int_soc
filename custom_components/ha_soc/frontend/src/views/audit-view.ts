@@ -37,6 +37,10 @@ const CATEGORIES: [string, string][] = [
   ["core_config_change", "Core config"],
   ["watchdog_triggered", "Watchdog triggered"],
   ["soc_config_change", "SOC config change"],
+  ["hacs_refresh_all", "Update check forced"],
+  ["hacs_update_all", "Updates installed"],
+  ["hacs_set_owners", "Update owner filter"],
+  ["hacs_enable_update_entities", "Update entities enabled"],
   ["dashboard_file_write", "Dashboard file written"],
   ["dashboard_file_denied", "Dashboard file refused"],
 ];

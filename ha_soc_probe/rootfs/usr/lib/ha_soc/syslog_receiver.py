@@ -26,6 +26,7 @@ import collections
 import json
 import os
 import re
+import socket
 import sys
 import time
 import urllib.error
@@ -40,6 +41,16 @@ BATCH_MAX = 200
 BUFFER_MAX = 2000
 MESSAGE_MAX = 4096
 FIELD_MAX = 255
+# Anything past a parsed entry's bounds is discarded anyway; RFC 5424
+# section 6.1 only requires receivers to accept 480 octets.
+DATAGRAM_MAX = 8192
+SOURCE_IP_MAX = 45
+# Per-sender flood limit. Core drains BATCH_MAX entries every
+# BATCH_INTERVAL_SECONDS (20 a second); one sender may use that rate with a
+# short burst on top, so a single host cannot flush everyone else's entries.
+SOURCE_RATE_PER_SECOND = 20.0
+SOURCE_BURST = 200.0
+SOURCES_MAX = 1024
 
 _RFC5424_RE = re.compile(
     r"^<(?P<pri>\d{1,3})>(?P<version>\d{1,2})\s+"
@@ -151,18 +162,25 @@ def parse_syslog_line(line: str, receipt_time: datetime, default_hostname: str =
         # strip it before any "[...]" element(s) so it never leaks into the message.
         if message.startswith("-"):
             message = message[1:].lstrip()
-        while message.startswith("["):
+        # One index walks the elements; slicing the remainder after each
+        # one made a datagram of many "[]" quadratic to parse.
+        pos, end = 0, len(message)
+        while pos < end and message[pos] == "[":
             depth = 0
-            for idx, ch in enumerate(message):
+            for idx in range(pos, end):
+                ch = message[idx]
                 if ch == "[":
                     depth += 1
                 elif ch == "]":
                     depth -= 1
                     if depth == 0:
-                        message = message[idx + 1 :].lstrip()
+                        pos = idx + 1
+                        while pos < end and message[pos].isspace():
+                            pos += 1
                         break
             else:
                 break
+        message = message[pos:]
         timestamp = match.group("timestamp")
         if timestamp == "-":
             timestamp = receipt_time.isoformat()
@@ -206,17 +224,86 @@ def parse_syslog_line(line: str, receipt_time: datetime, default_hostname: str =
     }
 
 
+class _SourceLimiter:
+    """A token bucket per sender address, so one chatty or hostile host
+    cannot push every other sender's entries out of the bounded buffer
+    before Core drains it. The table is bounded; when it is full the
+    longest-idle sender is forgotten."""
+
+    def __init__(
+        self,
+        rate: float = SOURCE_RATE_PER_SECOND,
+        burst: float = SOURCE_BURST,
+        max_sources: int = SOURCES_MAX,
+    ) -> None:
+        self._rate = rate
+        self._burst = burst
+        self._max_sources = max_sources
+        self._buckets: "collections.OrderedDict[str, list[float]]" = collections.OrderedDict()
+
+    def allow(self, source: str, now: float) -> bool:
+        bucket = self._buckets.pop(source, None)
+        if bucket is None:
+            if len(self._buckets) >= self._max_sources:
+                self._buckets.popitem(last=False)
+            bucket = [self._burst, now]
+        tokens, last = bucket
+        tokens = min(self._burst, tokens + (now - last) * self._rate)
+        allowed = tokens >= 1.0
+        if allowed:
+            tokens -= 1.0
+        self._buckets[source] = [tokens, now]
+        return allowed
+
+
 class _SyslogProtocol(asyncio.DatagramProtocol):
-    def __init__(self, buffer: "collections.deque[dict]") -> None:
+    def __init__(
+        self,
+        buffer: "collections.deque[dict]",
+        counters: dict,
+        accepts: "set[str]",
+        limiter: "_SourceLimiter | None" = None,
+    ) -> None:
         self._buffer = buffer
+        self._counters = counters
+        self._accepts = accepts
+        self._limiter = limiter or _SourceLimiter()
 
     def datagram_received(self, data: bytes, addr) -> None:  # noqa: D102
+        source = str(addr[0]) if addr else ""
+        if not self._limiter.allow(source, time.monotonic()):
+            self._counters["rate_limited"] += 1
+            return
         try:
-            line = data.decode("utf-8", errors="replace")
+            # Bounded before decoding: nothing past this is ever kept, and a
+            # 64 KiB datagram should cost no more to parse than a short one.
+            line = data[:DATAGRAM_MAX].decode("utf-8", errors="replace")
         except Exception:  # noqa: BLE001 - never let a bad datagram kill the listener
             return
         entry = parse_syslog_line(line, datetime.now(timezone.utc))
+        if "source_ip" in self._accepts:
+            # The hostname field is whatever the sender claims; the address
+            # the datagram came from is recorded beside it.
+            entry["source_ip"] = _bound(source, SOURCE_IP_MAX)
+        if len(self._buffer) == self._buffer.maxlen:
+            self._counters["overflow"] += 1
         self._buffer.append(entry)
+
+
+def _drop_privileges() -> bool:
+    """Become nobody once the listener holds its socket. The port is the
+    owner's choice and may be below 1024, so the bind happens as root; the
+    parsing of what arrives on it never does. Returns True if a drop
+    happened. glibc and musl both apply setuid to every thread."""
+    if os.geteuid() != 0:
+        return False
+    import pwd
+
+    nobody = pwd.getpwnam("nobody")
+    os.setgroups([])
+    os.setgid(nobody.pw_gid)
+    os.setuid(nobody.pw_uid)
+    return True
 
 
 def _post_ingest(ingest_url: str, supervisor_token: str, payload: dict) -> int:
@@ -260,10 +347,27 @@ def _poll_config(poll_url: str, supervisor_token: str, probe_secret: str, genera
     return parsed.get("service_response", parsed) if isinstance(parsed, dict) else {}
 
 
-async def _run_listener(port: int, buffer: "collections.deque[dict]") -> asyncio.DatagramTransport:
+def _bind_socket(port: int) -> socket.socket:
+    """Bind the listener's UDP socket. Done as root, before any event loop
+    reader exists for it, so the privilege drop can come before asyncio
+    ever reads a datagram."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind(("0.0.0.0", port))  # nosec B104 - Probe is host_network
+        sock.setblocking(False)
+    except OSError:
+        sock.close()
+        raise
+    return sock
+
+
+async def _run_listener(
+    sock: socket.socket, buffer: "collections.deque[dict]", counters: dict, accepts: "set[str]"
+) -> asyncio.DatagramTransport:
     loop = asyncio.get_running_loop()
     transport, _ = await loop.create_datagram_endpoint(
-        lambda: _SyslogProtocol(buffer), local_addr=("0.0.0.0", port)  # nosec B104 - Probe is host_network
+        lambda: _SyslogProtocol(buffer, counters, accepts), sock=sock
     )
     return transport
 
@@ -282,6 +386,11 @@ async def _async_main(poll_url: str, ingest_url: str) -> int:
     last_batch_at = 0.0
     running = False
     error: str | None = None
+    dropped_privileges = False
+    counters = {"rate_limited": 0, "overflow": 0}
+    # Optional entry and status fields the integration says it accepts; an
+    # older integration's schema rejects unknown keys, so it gets none.
+    accepts: "set[str]" = set()
 
     while True:
         config = await asyncio.get_running_loop().run_in_executor(
@@ -290,6 +399,10 @@ async def _async_main(poll_url: str, ingest_url: str) -> int:
         enabled = bool(config.get("enabled", False))
         generation = config.get("generation", current_generation)
         port = config.get("port", current_port)
+        accepted = config.get("accepts")
+        if isinstance(accepted, list):
+            accepts.clear()
+            accepts.update(str(item) for item in accepted)
 
         if not enabled:
             if transport is not None:
@@ -298,11 +411,25 @@ async def _async_main(poll_url: str, ingest_url: str) -> int:
                 running = False
             current_generation = generation
         elif generation != current_generation or (enabled and transport is None):
+            if dropped_privileges:
+                # A new bind may need root (a port below 1024) and this
+                # process gave root up. Exit cleanly; s6 starts the service
+                # again as root and the next bind happens there.
+                if transport is not None:
+                    transport.close()
+                print("syslog_receiver: listener settings changed; restarting to rebind", file=sys.stderr)
+                return 0
             if transport is not None:
                 transport.close()
                 transport = None
             try:
-                transport = await _run_listener(int(port), buffer)
+                sock = _bind_socket(int(port))
+                # The drop comes before asyncio gets the socket: the event
+                # loop registers its reader before create_datagram_endpoint
+                # returns, so dropping afterwards could parse a datagram as
+                # root. Datagrams that arrive now wait in the kernel buffer.
+                dropped_privileges = _drop_privileges() or dropped_privileges
+                transport = await _run_listener(sock, buffer, counters, accepts)
                 running = True
                 error = None
                 current_port = int(port)
@@ -326,6 +453,8 @@ async def _async_main(poll_url: str, ingest_url: str) -> int:
                 "last_received_at": batch[-1]["timestamp"] if batch else None,
                 "error": error,
             }
+            if "dropped" in accepts:
+                status["dropped"] = counters["rate_limited"] + counters["overflow"]
             payload = {
                 "syslog_receiver_status": status,
                 "probe_secret": probe_secret,

@@ -155,7 +155,7 @@ class FakeHub:
 
 
 class FakeProtectApi:
-    def __init__(self, bootstrap, base_url="https://192.168.30.2"):
+    def __init__(self, bootstrap, base_url="https://192.0.2.2"):
         self.bootstrap = bootstrap
         self.base_url = base_url
 
@@ -422,7 +422,7 @@ def test_protect_snapshot_camera_and_event_with_plate() -> None:
     camera = Obj(
         id="cam1",
         name="Front Door",
-        host="192.168.30.50",
+        host="192.0.2.50",
         mac="AABBCC445566",
         state=EnumValue("CONNECTED"),
         is_connected=True,
@@ -450,7 +450,7 @@ def test_protect_snapshot_camera_and_event_with_plate() -> None:
     )
     snap = unifi_core.protect_snapshot(FakeHass({"unifiprotect": [FakeEntry(data)]}))
     assert snap["available"] is True
-    assert snap["origin"] == "https://192.168.30.2"
+    assert snap["origin"] == "https://192.0.2.2"
     cam = snap["cameras"][0]
     assert cam["id"] == "cam1"
     assert cam["mac"] == "aa:bb:cc:44:55:66"
@@ -683,7 +683,7 @@ def _protect_runtime(now: datetime) -> FakeProtectData:
     camera = Obj(
         id="cam1",
         name="Front Door",
-        host="192.168.30.50",
+        host="192.0.2.50",
         mac="AABBCC445566",
         state=EnumValue("CONNECTED"),
         is_connected=True,
@@ -729,7 +729,7 @@ async def test_protect_status_from_core_only(
 
     assert out["configured"] is True
     assert out["reachable"] is True
-    assert out["host"] == "https://192.168.30.2"
+    assert out["host"] == "https://192.0.2.2"
     assert out["camera_count"] == 1
     assert out["cameras_online"] == 1
     cam = out["cameras"][0]
@@ -738,7 +738,7 @@ async def test_protect_status_from_core_only(
     assert cam["state"] == "CONNECTED"
     assert cam["online"] is True
     assert cam["channels"] == ["High", "Low"]
-    assert cam["link"] == "https://192.168.30.2/protect/dashboard/devices/cam1"
+    assert cam["link"] == "https://192.0.2.2/protect/dashboard/devices/cam1"
 
     # Only the event inside the card's 24h window survives the filter.
     assert len(out["events"]) == 1
@@ -751,7 +751,7 @@ async def test_protect_status_from_core_only(
     assert ev["license_plate"] == "ABC1234"
     assert ev["camera"] == "Front Door"
     assert ev["thumbnail"] is True
-    assert ev["thumbnail_link"] == "https://192.168.30.2/protect/dashboard/devices/cam1"
+    assert ev["thumbnail_link"] == "https://192.0.2.2/protect/dashboard/devices/cam1"
     assert out["events_error"] is None
 
 
@@ -781,7 +781,7 @@ async def test_protect_events_from_core_when_subscription_history_is_needed(
     assert cam["is_recording"] is True
     assert cam["last_ring"] is not None
     assert cam["channels"] == ["High", "Low"]
-    assert cam["ip"] == "192.168.30.50"
+    assert cam["ip"] == "192.0.2.50"
     # Events came from the bootstrap and the 404 message is gone.
     assert len(out["events"]) == 1
     assert out["events"][0]["license_plate"] == "ABC1234"

@@ -134,8 +134,13 @@ async def _get(hass: HomeAssistant, conn: _Conn, path: str, params: str = "") ->
         raise
     except asyncio.TimeoutError as err:
         raise TechnitiumError("Timed out reaching Technitium.") from err
+    except aiohttp.ClientResponseError as err:
+        # Never the exception's own text: aiohttp puts the request URL in it,
+        # and the token rides in that URL's query string. "from None" keeps
+        # it out of any logged traceback's cause chain as well.
+        raise TechnitiumError(f"Technitium returned HTTP {err.status}.") from None
     except aiohttp.ClientError as err:
-        raise TechnitiumError(f"Could not reach Technitium: {err}") from err
+        raise TechnitiumError(f"Could not reach Technitium ({type(err).__name__}).") from None
     except ValueError as err:
         raise TechnitiumError("Technitium returned an unexpected (non-JSON) response.") from err
 
@@ -163,6 +168,49 @@ def _normalize_record(raw: dict[str, Any]) -> dict[str, Any]:
         "disabled": bool(raw.get("disabled")) if raw.get("disabled") is not None else None,
         "data": rdata,
     }
+
+
+async def _recent_blocked(hass: HomeAssistant, conn: _Conn) -> list[str]:
+    """Recently blocked names from an installed query logger DNS app.
+
+    /logs/query needs that app's name and class path. Without such an app, or
+    without permission to read it, the list is empty and the rest of the
+    snapshot still stands.
+    """
+    try:
+        apps_payload = await _get(hass, conn, "/apps/list")
+        response = apps_payload.get("response") if isinstance(apps_payload, dict) else None
+        apps = response.get("apps") if isinstance(response, dict) else None
+        logger = next(
+            (
+                (str(app["name"]), str(dns_app["classPath"]))
+                for app in apps or []
+                if isinstance(app, dict) and app.get("name")
+                for dns_app in app.get("dnsApps") or []
+                if isinstance(dns_app, dict)
+                and dns_app.get("isQueryLogger")
+                and dns_app.get("classPath")
+            ),
+            None,
+        )
+        if logger is None:
+            return []
+        logs_payload = await _get(
+            hass,
+            conn,
+            "/logs/query",
+            f"&name={quote(logger[0], safe='')}&classPath={quote(logger[1], safe='')}"
+            f"&pageNumber=1&entriesPerPage={_RECENT_BLOCKED_COUNT}"
+            "&descendingOrder=true&responseType=Blocked",
+        )
+    except TechnitiumError as err:
+        _LOGGER.debug("Technitium query log unavailable: %s", err)
+        return []
+    response = logs_payload.get("response") if isinstance(logs_payload, dict) else None
+    entries = response.get("entries") if isinstance(response, dict) else None
+    return [
+        str(e["qname"]) for e in entries or [] if isinstance(e, dict) and e.get("qname")
+    ][:_RECENT_BLOCKED_COUNT]
 
 
 async def async_technitium_overview(
@@ -242,8 +290,12 @@ async def async_technitium_overview(
                 zone_name = zone.get("name")
                 if not zone_name:
                     continue
+                encoded = quote(str(zone_name), safe="")
                 records_payload = await _get(
-                    hass, conn, "/zones/records/get", f"&zone={quote(str(zone_name), safe='')}"
+                    hass,
+                    conn,
+                    "/zones/records/get",
+                    f"&domain={encoded}&zone={encoded}&listZone=true",
                 )
                 records_response = (
                     records_payload.get("response") if isinstance(records_payload, dict) else None
@@ -254,18 +306,7 @@ async def async_technitium_overview(
                 ]
             result["records"] = records
 
-            logs_payload = await _get(
-                hass,
-                conn,
-                "/logs/query",
-                f"&start=1&rows={_RECENT_BLOCKED_COUNT}&responseType=Blocked",
-            )
-            logs_response = logs_payload.get("response") if isinstance(logs_payload, dict) else None
-            entries = logs_response.get("entries") if isinstance(logs_response, dict) else None
-            if isinstance(entries, list):
-                result["recent_blocked"] = [
-                    str(e.get("qName")) for e in entries if isinstance(e, dict) and e.get("qName")
-                ][:_RECENT_BLOCKED_COUNT]
+            result["recent_blocked"] = await _recent_blocked(hass, conn)
 
             result["reachable"] = True
     except TechnitiumError as err:

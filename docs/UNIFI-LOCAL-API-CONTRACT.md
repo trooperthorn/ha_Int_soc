@@ -37,9 +37,60 @@ Network collection calls use `/sites`, then the documented site routes:
 `acl-rules/ordering`, `firewall/policies/ordering`, and
 `networks/{networkId}/references` site routes and the site-independent
 `GET /info`, and since 2026-09-09 `wifi/broadcasts/{wifiBroadcastId}`. Ten
-of the specification's 44 paths were called before the 2026-09-08 change;
-fourteen are now. The implementation no longer probes undocumented legacy
-ACL or `network-confs` paths.
+of the specification's 44 paths were called before the 2026-09-08 change.
+The implementation no longer probes undocumented legacy ACL or
+`network-confs` paths.
+
+Writes, all through the separate write-scoped key and only with write-back
+enabled: the suggestion write-back's full-object `PUT` of
+`firewall/policies/{firewallPolicyId}` and `acl-rules/{aclRuleId}`, and since
+2026-12-07 client containment (`unifi_containment.py`): `POST
+firewall/policies`, `DELETE firewall/policies/{firewallPolicyId}`, `GET` and
+`PUT firewall/policies/ordering` with the `sourceFirewallZoneId` and
+`destinationFirewallZoneId` query the spec marks required, `POST acl-rules`,
+`DELETE acl-rules/{aclRuleId}`, and the read `GET networks/{networkId}` for
+each network's subnet and DHCP DNS override. Counted by path, the code now
+reaches 18 of the 44 (2026-12-07, by matching every spec path template
+against the integration's source); several are called with more than one
+method. The 2026-09-08 ordering reader in `unifi.py` omits the two required
+zone query parameters, which containment's call passes; that reader is a
+known gap (docs/decisions.md, "UniFi containment").
+
+### The one private route
+
+Threat events are read from the controller's private v2 API, `POST
+/proxy/network/v2/api/site/{site}/traffic-flows`, filtered to intrusion
+prevention, with the read key, from `unifi_threats.py` only. It is the one
+recorded exception to the documented-API rule (docs/decisions.md, "UniFi
+threat events"); `tests/test_unifi_local_api_contract.py` fails if any other
+module names a private controller path, or if that module calls anything but
+that route by POST. When the console refuses it, the reader falls back to the
+`ips_block_log` SSH command below and says so.
+
+### Unverified
+
+Each item stays here until it has been seen on a live console (the owner's
+UCG-Fiber on Network 10.4.57 is the reference):
+
+- That an Integration API key is accepted on the v2 `traffic-flows` route
+  without a CSRF token (the toolkit's design notes record it working), and
+  that the route's site segment is the `/sites` row's `internalReference`,
+  falling back to `default`.
+- That the v2 filtered body is accepted, and which consoles need the older
+  `limit`/`offset`/`timeRange` body the reader switches to on 400, 405 or 422.
+- That Network 10.4.57 accepts the containment firewall policy bodies as
+  built from the "Create or update firewall policy" schema (MAC source
+  filter, zone destinations, the DNS allow's IP and port filter with the
+  `IPV4` TCP and UDP preset).
+- That a MAC ACL rule with a source filter and a network filter but no
+  destination filter blocks the client's frames to every destination on that
+  network.
+- That `PUT firewall/policies/ordering` takes the body the spec gives
+  (`orderedFirewallPolicyIds.beforeSystemDefined` and `afterSystemDefined`)
+  for the zone pair in the query, and that a newly created policy appears in
+  that pair's ordering at all.
+- That `DELETE` answers 200 with an empty body, as the spec's empty response
+  content implies; `_request` accepts an empty body for writes only.
 
 Protect camera inventory uses an unpaginated `GET /cameras`. Protect 7.2.105
 does not define historical REST `/events`, `/detections`, or `/alarms` calls.
@@ -171,7 +222,7 @@ UniFi OS 5.1.33 running Network 10.4.57, Suricata 8.
 | An alert row is `{_id, site_id, key, time (epoch ms, NumberLong), status, severity?, parameters, metadata}`. `parameters` carries `DEVICE` (the gateway), `SRC_IP` or `SRC_CLIENT` (`target_id` is an IP, or a MAC with `hostname` and `name`), `SRC_DEVICE` for an adopted device, `DST_IP`, `TRIGGER` for policy hits, and `INITIATOR_ID`. `severity` (`VERY_HIGH` seen) is present on threat rows. | Verified |
 | `INITIATOR_ID.target_id` resolves to no document in any Mongo database or Postgres database on the gateway (`ace`, `ace_stat`, `ulp-go-syslog`, `unifi-core` and the rest were searched by id). The Suricata signature id, category and rule name are not persisted anywhere readable on this release; the UI renders them from the daemon. This is a limit, not a gap in the search. | Verified |
 | Postgres 14 on `127.0.0.1:5432` holds `ulp-go-syslog` (`json_systemlog`: UniFi OS user sessions, API key add and remove, SSO binding) and `unifi-core` (`syslog_sender_settings`, `notifications`, `integration_keys`). Neither holds threat rows. | Verified |
-| A Suricata alert for the workstation at 192.168.30.27 on a watched interface, not exempted, fetching a URL matched by no shipped signature produced no `ace.alert` row, as expected; a real `THREAT_BLOCKED_KNOWN_SOURCE_CLIENT` for the same client to an IPv6 destination was already present. | Verified |
+| A Suricata alert for a workstation on a watched interface, not exempted, fetching a URL matched by no shipped signature produced no `ace.alert` row, as expected; a real `THREAT_BLOCKED_KNOWN_SOURCE_CLIENT` for the same client to an IPv6 destination was already present. | Verified |
 
 ### What HA SOC reads
 
