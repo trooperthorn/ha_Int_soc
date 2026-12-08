@@ -44,8 +44,10 @@ jobs:
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.14"
+      # 1.8.6 cannot parse Python 3.14 source: it logged an exception for every
+      # file and still exited 0, so the step checked nothing. 1.9.4 parses 3.14.
       - name: Install pinned scanner
-        run: pip install "bandit==1.8.6"
+        run: pip install "bandit==1.9.4"
       - name: Compile Python
         run: python -m compileall -q custom_components tests
       - name: Bandit medium/high findings
