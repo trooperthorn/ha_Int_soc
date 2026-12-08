@@ -14,8 +14,45 @@ import {
   ProtectCamera,
   ProtectEvent,
   UniFiBandwidth,
+  UniFiThreatRow,
+  UniFiHistorySummary,
+  UniFiClientEvent,
+  UniFiThreatSeverity,
+  ContainmentPlan,
+  ContainmentPreset,
   fetchNetworkOverview,
+  fetchUniFiHistorySummary,
+  fetchUniFiThreats,
+  fetchUniFiClientHistory,
+  planContainment,
+  applyContainment,
 } from "../data/ha-soc-ws";
+
+const CONTAINMENT_PRESETS: { value: ContainmentPreset; label: string; help: string }[] = [
+  {
+    value: "no_internet",
+    label: "No internet",
+    help: "Blocks new connections to the internet. Local devices and replies to connections others open still work.",
+  },
+  {
+    value: "internet_only",
+    label: "Internet only",
+    help: "Blocks the rest of its zone across VLANs; the internet still works. Same-VLAN neighbours stay reachable.",
+  },
+  {
+    value: "quarantine",
+    label: "Quarantine",
+    help: "Blocks the internet and its zone in every state, plus a switch ACL rule for its own network. Only the gateway (DHCP, DNS) stays reachable.",
+  },
+  { value: "lan_only", label: "LAN only", help: "Another name for No internet." },
+];
+
+const CONTAINMENT_ROLE_TEXT: Record<string, string> = {
+  allow_dns: "Allow DNS to the zone's resolvers",
+  block_internet: "Block to the internet (External zone)",
+  block_zone: "Block to the rest of its own zone",
+  block_l2: "Switch ACL rule: block its frames on its network",
+};
 
 const PAGE_SIZE_OPTIONS: (number | "all")[] = [25, 50, 100, "all"];
 
@@ -324,6 +361,25 @@ export class HaSocNetworkView extends HaSocCustomizableView {
   @state() private _protectSort: SortState | null = null;
   @state() private _eventSort: SortState | null = null;
 
+  // UniFi monitor history. Loaded beside the overview; a failure here never
+  // hides the rest of the tab.
+  @state() private _historySummary: UniFiHistorySummary | null = null;
+  @state() private _threats: UniFiThreatRow[] = [];
+  @state() private _historyError: string | null = null;
+  @state() private _threatSeverity: UniFiThreatSeverity | "" = "";
+  @state() private _threatAction: "alert" | "block" | "" = "";
+  @state() private _threatAddress = "";
+  @state() private _threatShowIgnored = false;
+  @state() private _clientHistory: { row: NetworkClientRow; events: UniFiClientEvent[] | null; error: string | null } | null =
+    null;
+  // Containment: the dialog for one client, its dry-run plan, and the outcome.
+  @state() private _containFor: NetworkClientRow | null = null;
+  @state() private _containPreset: ContainmentPreset = "no_internet";
+  @state() private _containPlan: ContainmentPlan | null = null;
+  @state() private _containBusy = false;
+  @state() private _containError: string | null = null;
+  @state() private _containDone: string | null = null;
+
   connectedCallback(): void {
     super.connectedCallback();
     this._load();
@@ -341,6 +397,7 @@ export class HaSocNetworkView extends HaSocCustomizableView {
   private async _load() {
     this._loading = true;
     this._error = null;
+    void this._loadHistory();
     try {
       this._overview = await fetchNetworkOverview(this.hass);
     } catch (e) {
@@ -348,6 +405,93 @@ export class HaSocNetworkView extends HaSocCustomizableView {
       this._overview = null;
     } finally {
       this._loading = false;
+    }
+  }
+
+  private async _loadHistory() {
+    try {
+      const [summary, threats] = await Promise.all([
+        fetchUniFiHistorySummary(this.hass),
+        fetchUniFiThreats(this.hass, {
+          severity: this._threatSeverity || undefined,
+          action: this._threatAction || undefined,
+          address: this._threatAddress.trim() || undefined,
+          include_ignored: this._threatShowIgnored,
+          limit: 200,
+        }),
+      ]);
+      this._historySummary = summary;
+      this._threats = threats.threats;
+      this._historyError = null;
+    } catch (e) {
+      this._historyError = e instanceof Error ? e.message : String(e);
+    }
+  }
+
+  private async _openClientHistory(row: NetworkClientRow) {
+    if (!row.mac) return;
+    this._clientHistory = { row, events: null, error: null };
+    try {
+      const result = await fetchUniFiClientHistory(this.hass, row.mac);
+      if (this._clientHistory?.row === row) this._clientHistory = { row, events: result.events, error: null };
+    } catch (e) {
+      if (this._clientHistory?.row === row)
+        this._clientHistory = { row, events: null, error: e instanceof Error ? e.message : String(e) };
+    }
+  }
+
+  private _openContain(row: NetworkClientRow) {
+    this._containFor = row;
+    this._containPreset = "no_internet";
+    this._containPlan = null;
+    this._containError = null;
+    this._containDone = null;
+  }
+
+  private async _previewContain() {
+    const row = this._containFor;
+    if (!row?.mac) return;
+    this._containBusy = true;
+    this._containError = null;
+    this._containPlan = null;
+    try {
+      this._containPlan = await planContainment(this.hass, row.mac, this._containPreset);
+    } catch (e) {
+      this._containError = e instanceof Error ? e.message : String(e);
+    } finally {
+      this._containBusy = false;
+    }
+  }
+
+  private async _applyContain() {
+    const plan = this._containPlan;
+    if (!plan) return;
+    const name = plan.client.name || plan.mac;
+    const count = plan.policies.length;
+    const acl = plan.acl_rules.length;
+    const ok = window.confirm(
+      `Contain ${name} (${plan.mac}, ${plan.client.ip}) with "${plan.preset}"?\n\n` +
+        `This creates ${count} firewall ${count === 1 ? "policy" : "policies"}` +
+        (acl ? ` and ${acl} switch ACL ${acl === 1 ? "rule" : "rules"}` : "") +
+        ` on the gateway and moves them to the front of their zone pair's order. ` +
+        `HA SOC plans again from a fresh read before writing and rolls back if any step fails. ` +
+        `A reorder made in the UniFi UI at the same moment is overwritten.\n\n` +
+        `Undo: Network Security, Active containments, Release. ${plan.undo}`
+    );
+    if (!ok) return;
+    this._containBusy = true;
+    this._containError = null;
+    try {
+      const result = await applyContainment(this.hass, plan.mac, plan.preset);
+      this._containDone =
+        `Contained ${name}: ${result.policies.length} ${result.policies.length === 1 ? "policy" : "policies"}` +
+        (result.acl_rules.length ? ` and ${result.acl_rules.length} ACL rule(s)` : "") +
+        " created. Release it from Network Security, Active containments.";
+      this._containPlan = null;
+    } catch (e) {
+      this._containError = e instanceof Error ? e.message : String(e);
+    } finally {
+      this._containBusy = false;
     }
   }
 
@@ -441,6 +585,29 @@ export class HaSocNetworkView extends HaSocCustomizableView {
     return rows.slice(page * size, page * size + size);
   }
 
+  // One notice for everything the snapshot could not deliver, so a capped table
+  // or a second site is never mistaken for the whole picture.
+  private _renderDataLimits(o: NetworkOverview) {
+    const d = o.data_limits;
+    if (!d) return nothing;
+    const notes: string[] = [];
+    if ((d.site_count ?? 1) > 1) {
+      notes.push(
+        `This console has ${d.site_count} sites; only ${d.site_name ?? "the first"} is shown.`
+      );
+    }
+    if (d.clients_truncated) notes.push("The client list hit the fetch ceiling and is incomplete.");
+    if (d.clients_partial_error) notes.push(`Clients: ${d.clients_partial_error}`);
+    if (d.devices_truncated) notes.push("The device list hit the fetch ceiling and is incomplete.");
+    if (d.devices_partial_error) notes.push(`Devices: ${d.devices_partial_error}`);
+    if (d.device_details_skipped)
+      notes.push(`${d.device_details_skipped} device(s) were listed without per-device detail.`);
+    if (d.ssid_details_skipped)
+      notes.push(`${d.ssid_details_skipped} SSID(s) were listed without per-SSID detail.`);
+    if (!notes.length) return nothing;
+    return html`<div class="alert" style="margin-bottom:8px;">${notes.map((n) => html`<div>${n}</div>`)}</div>`;
+  }
+
   render() {
     if (this._loading) return html`<div class="empty">Loading network…</div>`;
     if (this._error)
@@ -483,9 +650,15 @@ export class HaSocNetworkView extends HaSocCustomizableView {
         id: "overview",
         title: "Status & Wireless Overview",
         hideable: false,
-        render: () => html`${this._renderFailingBanner(o)} ${this._renderStats(o)} ${this._renderSsid(o)}`,
+        render: () =>
+          html`${this._renderFailingBanner(o)} ${this._renderDataLimits(o)} ${this._renderStats(o)} ${this._renderSsid(o)}`,
       },
-      { id: "clients", title: "Clients", render: () => this._renderClientsTable(o) },
+      {
+        id: "clients",
+        title: "Clients",
+        render: () => html`${this._renderContainDialog()} ${this._renderClientHistory()} ${this._renderClientsTable(o)}`,
+      },
+      { id: "threats", title: "Threats & Client History", render: () => this._renderThreats() },
       { id: "devices", title: "Network Devices", render: () => this._renderDevicesTable(o) },
       {
         id: "wifi-join",
@@ -762,6 +935,7 @@ export class HaSocNetworkView extends HaSocCustomizableView {
         ${sortableTh("Bandwidth", "bandwidth", s, on)}
         ${sortableTh("Last Seen", "last_seen", s, on)}
         ${sortableTh("Integration", "integration", s, on)}
+        <th></th>
       </tr>
     `;
   }
@@ -788,7 +962,287 @@ export class HaSocNetworkView extends HaSocCustomizableView {
         <td>${this._fmtBandwidth(row.bandwidth)}</td>
         <td>${this._fmtLastSeen(row.last_seen)}</td>
         <td>${this._renderMatch(row)}</td>
+        ${opts.model
+          ? nothing
+          : html`<td style="white-space:nowrap;">
+              ${row.mac
+                ? html`<button class="ha-btn" title="Presence history" @click=${() => this._openClientHistory(row)}>
+                      History
+                    </button>
+                    <button class="ha-btn" title="Contain this client on the gateway" @click=${() => this._openContain(row)}>
+                      Contain
+                    </button>`
+                : nothing}
+            </td>`}
       </tr>
+    `;
+  }
+
+  private _fmtWhen(ms: number): string {
+    return new Date(ms).toLocaleString();
+  }
+
+  private _renderSeverity(sev: string) {
+    const cls = sev === "high" ? "high" : sev === "medium" ? "medium" : "low";
+    return html`<span class="pill ${cls}"><span class="dot"></span>${sev}</span>`;
+  }
+
+  private _renderEndpoint(e: UniFiThreatRow["src"]) {
+    if (!e?.ip) return html`<span class="muted">—</span>`;
+    return html`<span class="mono">${e.ip}${e.port != null ? `:${e.port}` : ""}</span>${e.country
+        ? html` <span class="muted">${e.country}</span>`
+        : nothing}`;
+  }
+
+  private _renderThreats() {
+    const sum = this._historySummary;
+    if (this._historyError)
+      return html`<div class="alert">Could not load the UniFi history: ${this._historyError}</div>`;
+    if (!sum) return html`<div class="empty">Loading history…</div>`;
+    if (!sum.enabled && !sum.threats_stored && !sum.client_events_stored) {
+      return html`
+        <div class="card">
+          <h3>UniFi monitor is off</h3>
+          <p class="muted" style="font-size:13px;line-height:1.6;">
+            Turn on the UniFi monitor in <strong>Settings</strong> to record IPS threat events and
+            client connects, disconnects and roams. It polls the console on the interval you choose
+            (60 seconds by default) and keeps the history in its own file.
+          </p>
+          <button class="ha-btn" @click=${() => navigate(this, "settings")}>Open Settings</button>
+        </div>
+      `;
+    }
+    const poll = sum.last_poll;
+    const ev = sum.client_events_24h;
+    const sev = sum.threats_by_severity_24h;
+    return html`
+      <div class="card">
+        <h3>Threat events (last 24 hours: ${sum.threats_24h})</h3>
+        ${!sum.enabled
+          ? html`<div class="alert">The monitor is off; this is what it recorded before it was turned off.</div>`
+          : nothing}
+        ${poll?.threats_source === "ssh" || poll?.threats_degraded
+          ? html`<div class="alert">
+              The console refused the threat-event read, so these come from the gateway's block log over
+              SSH: blocks only, without signatures. Alerts the gateway did not block are not shown.
+            </div>`
+          : nothing}
+        ${poll?.threats_error ? html`<div class="alert">Last threat read: ${poll.threats_error}</div>` : nothing}
+        ${poll?.clients_error ? html`<div class="alert">Last client read: ${poll.clients_error}</div>` : nothing}
+        <div class="note">
+          High ${sev.high ?? 0}, medium ${sev.medium ?? 0}, low ${sev.low ?? 0}. Clients: ${ev.connected} connected,
+          ${ev.disconnected} disconnected, ${ev.roamed} roamed, ${ev.moved} moved in 24 hours;
+          ${sum.clients_connected} of ${sum.clients_tracked} tracked clients online.
+          ${poll ? html`Last poll ${this._fmtWhen(poll.at)}${poll.threats_source ? ` (source ${poll.threats_source})` : ""}.` : nothing}
+          ${sum.top_sources_24h.length
+            ? html`<br />Top sources: ${sum.top_sources_24h.map((t) => `${t.ip} (${t.count})`).join(", ")}`
+            : nothing}
+        </div>
+        <div class="filters">
+          <label
+            >Severity
+            <select
+              .value=${this._threatSeverity}
+              @change=${(e: Event) => {
+                this._threatSeverity = (e.target as HTMLSelectElement).value as UniFiThreatSeverity | "";
+                void this._loadHistory();
+              }}
+            >
+              <option value="">All</option>
+              <option value="high">High</option>
+              <option value="medium">Medium</option>
+              <option value="low">Low</option>
+            </select>
+          </label>
+          <label
+            >Action
+            <select
+              .value=${this._threatAction}
+              @change=${(e: Event) => {
+                this._threatAction = (e.target as HTMLSelectElement).value as "alert" | "block" | "";
+                void this._loadHistory();
+              }}
+            >
+              <option value="">All</option>
+              <option value="block">Blocked</option>
+              <option value="alert">Alert only</option>
+            </select>
+          </label>
+          <label>
+            <input
+              type="checkbox"
+              .checked=${this._threatShowIgnored}
+              @change=${(e: Event) => {
+                this._threatShowIgnored = (e.target as HTMLInputElement).checked;
+                void this._loadHistory();
+              }}
+            />
+            Show ignored
+          </label>
+        </div>
+        <div class="toolbar">
+          <input
+            type="text"
+            placeholder="Exact IP or MAC, then Enter"
+            .value=${this._threatAddress}
+            @input=${(e: Event) => (this._threatAddress = (e.target as HTMLInputElement).value)}
+            @keydown=${(e: KeyboardEvent) => {
+              if (e.key === "Enter") void this._loadHistory();
+            }}
+          />
+        </div>
+        ${this._threats.length === 0
+          ? html`<div class="empty">No threat events match.</div>`
+          : html`
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Time</th>
+                      <th>Severity</th>
+                      <th>Action</th>
+                      <th>Signature</th>
+                      <th>Source</th>
+                      <th>Destination</th>
+                      <th>Read from</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${this._threats.map(
+                      (t) => html`
+                        <tr class=${t.ignored ? "row-disabled" : ""}>
+                          <td>${this._fmtWhen(t.ts)}</td>
+                          <td>${this._renderSeverity(t.severity)}</td>
+                          <td>${t.action}</td>
+                          <td>
+                            <div>${t.signature ?? "—"}${t.ignored ? html` <span class="muted">(ignored)</span>` : nothing}</div>
+                            ${t.category ? html`<div class="muted" style="font-size:11px;">${t.category}</div>` : nothing}
+                          </td>
+                          <td>${this._renderEndpoint(t.src)}</td>
+                          <td>${this._renderEndpoint(t.dst)}</td>
+                          <td>${t.source === "ssh" ? "block log (SSH)" : "console"}</td>
+                        </tr>
+                      `
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            `}
+      </div>
+    `;
+  }
+
+  private _describeEvent(e: UniFiClientEvent): string {
+    switch (e.kind) {
+      case "connected":
+        return `Connected${e.to_name ? ` to ${e.to_name}` : ""}${e.ssid ? ` on ${e.ssid}` : ""}` +
+          (e.away_s != null ? ` after ${this._fmtUptime(e.away_s)} away` : "");
+      case "disconnected":
+        return `Disconnected${e.duration_s != null ? ` after ${this._fmtUptime(e.duration_s)}` : ""}`;
+      case "roamed":
+        return `Roamed from ${e.from_name ?? "?"} to ${e.to_name ?? "?"}`;
+      case "moved":
+        return `Moved from ${e.from_name ?? "?"} to ${e.to_name ?? "?"}`;
+      default:
+        return e.kind;
+    }
+  }
+
+  private _renderClientHistory() {
+    const h = this._clientHistory;
+    if (!h) return nothing;
+    return html`
+      <div class="card">
+        <h3>
+          History for ${h.row.name}
+          <button class="ha-btn" style="float:right;" @click=${() => (this._clientHistory = null)}>Close</button>
+        </h3>
+        ${h.error
+          ? html`<div class="alert">${h.error}</div>`
+          : h.events == null
+            ? html`<div class="empty">Loading…</div>`
+            : h.events.length === 0
+              ? html`<div class="empty">
+                  No events recorded for this client. The monitor records changes only while it is on, and
+                  the first read after turning it on is a baseline.
+                </div>`
+              : html`<div class="table-wrap">
+                  <table>
+                    <tbody>
+                      ${h.events.map(
+                        (e) => html`<tr>
+                          <td style="white-space:nowrap;">${this._fmtWhen(e.ts)}</td>
+                          <td>${this._describeEvent(e)}</td>
+                        </tr>`
+                      )}
+                    </tbody>
+                  </table>
+                </div>`}
+      </div>
+    `;
+  }
+
+  private _renderContainDialog() {
+    const row = this._containFor;
+    if (!row) return nothing;
+    const plan = this._containPlan;
+    const preset = CONTAINMENT_PRESETS.find((p) => p.value === this._containPreset);
+    return html`
+      <div class="card">
+        <h3>
+          Contain ${row.name} <span class="muted mono" style="font-size:12px;">${row.mac}</span>
+          <button class="ha-btn" style="float:right;" @click=${() => (this._containFor = null)}>Close</button>
+        </h3>
+        <div class="filters">
+          <label
+            >Preset
+            <select
+              .value=${this._containPreset}
+              @change=${(e: Event) => {
+                this._containPreset = (e.target as HTMLSelectElement).value as ContainmentPreset;
+                this._containPlan = null;
+              }}
+            >
+              ${CONTAINMENT_PRESETS.map(
+                (p) => html`<option value=${p.value} ?selected=${p.value === this._containPreset}>${p.label}</option>`
+              )}
+            </select>
+          </label>
+          <button class="ha-btn" ?disabled=${this._containBusy} @click=${() => this._previewContain()}>
+            Preview
+          </button>
+        </div>
+        <div class="note">${preset?.help}</div>
+        ${this._containError ? html`<div class="alert">${this._containError}</div>` : nothing}
+        ${this._containDone ? html`<div class="note"><strong>${this._containDone}</strong></div>` : nothing}
+        ${plan
+          ? html`
+              <div class="note">
+                ${plan.client.name ?? plan.mac} at <span class="mono">${plan.client.ip}</span> on
+                ${plan.client.network ?? "?"}, zone ${plan.zones.client.name ?? plan.zones.client.id}. The preview
+                writes nothing.
+              </div>
+              <ul style="font-size:13px;">
+                ${[...plan.policies, ...plan.acl_rules].map(
+                  (p) => html`<li>
+                    ${CONTAINMENT_ROLE_TEXT[p.role] ?? p.role}
+                    <span class="muted">(${String(p.body.name ?? "")})</span>
+                  </li>`
+                )}
+              </ul>
+              ${plan.limits.map((l) => html`<div class="note">Limit: ${l}</div>`)}
+              <div class="note">Undo: ${plan.undo}</div>
+              ${plan.write_enabled
+                ? html`<button class="ha-btn danger" ?disabled=${this._containBusy} @click=${() => this._applyContain()}>
+                    Contain
+                  </button>`
+                : html`<div class="alert">
+                    UniFi write-back is off or has no write key, so this can only be previewed. Turn it on in
+                    Settings with a separate write-scoped key to apply it.
+                  </div>`}
+            `
+          : nothing}
+      </div>
     `;
   }
 

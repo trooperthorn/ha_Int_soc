@@ -194,6 +194,24 @@ SUGGESTION_STATUSES = [SUGGESTION_STATUS_PLANNED, SUGGESTION_STATUS_IGNORED, SUG
 # Remediations HA SOC can carry out itself when the write path is on; everything else is manual.
 REMEDIATION_DISABLE_FIREWALL_POLICY = "disable_firewall_policy"
 REMEDIATION_DISABLE_ACL_RULE = "disable_acl_rule"
+# Background UniFi monitor (unifi_monitor.py): off by default. When on, it reads
+# the client list and the threat events every interval and keeps the history in
+# its own file (unifi_history.py); docs/decisions.md, "UniFi history and monitor".
+CONF_UNIFI_MONITOR_ENABLED = "unifi_monitor_enabled"
+DEFAULT_UNIFI_MONITOR_ENABLED = False
+CONF_UNIFI_MONITOR_INTERVAL = "unifi_monitor_interval"
+DEFAULT_UNIFI_MONITOR_INTERVAL = 60
+UNIFI_MONITOR_INTERVAL_MIN = 30
+UNIFI_MONITOR_INTERVAL_MAX = 600
+CONF_UNIFI_HISTORY_RETENTION_DAYS = "unifi_history_retention_days"
+DEFAULT_UNIFI_HISTORY_RETENTION_DAYS = 30
+# [{"cidr": "203.0.113.0/24", "match": "src"|"dst"|"either", "severities": ["low", ...]}].
+# A matching threat is stored with ignored=True and fires no event.
+CONF_UNIFI_THREAT_IGNORE_RULES = "unifi_threat_ignore_rules"
+UNIFI_THREAT_IGNORE_RULES_MAX = 50
+EVENT_UNIFI_THREAT = "ha_soc_unifi_threat"
+# Suffixed with connected, disconnected, roamed or moved; fired for watched devices only.
+EVENT_UNIFI_CLIENT_PREFIX = "ha_soc_unifi_client_"
 CONF_UNIFI_PROTECT_HOST = "unifi_protect_host"
 CONF_UNIFI_PROTECT_API_KEY = "unifi_protect_api_key"
 CONF_UNIFI_PROTECT_VERIFY_SSL = "unifi_protect_verify_ssl"
@@ -206,6 +224,10 @@ DEFAULT_UNIFI_VERIFY_SSL = True
 # Hardcoded literals; only the host ever comes from the user.
 UNIFI_NETWORK_API_PATH = "/proxy/network/integration/v1"
 UNIFI_PROTECT_API_PATH = "/proxy/protect/integration/v1"
+# The controller's private v2 API. Used for one read route only, traffic-flows
+# for threat events, from unifi_threats.py (docs/decisions.md, "UniFi threat
+# events"); the Integration API has no threat, IPS or event route.
+UNIFI_NETWORK_V2_PATH = "/proxy/network/v2/api/site"
 
 CONF_PIHOLE_HOST = "pihole_host"
 CONF_PIHOLE_API_KEY = "pihole_api_key"
