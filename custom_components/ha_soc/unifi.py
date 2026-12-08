@@ -322,8 +322,9 @@ async def _get(hass: HomeAssistant, conn: _Conn, path: str) -> Any:
 async def _request(
     hass: HomeAssistant, conn: _Conn, method: str, path: str, body: Any = None
 ) -> Any:
-    """One authenticated request; the write methods exist only for the
-    suggestion write-back and are reached solely through a write connection."""
+    """One authenticated request. The write methods serve the suggestion
+    write-back and client containment (unifi_containment.py) and are reached
+    solely through a write connection; the threat reader's one POST is a read."""
     session = async_get_clientsession(hass, verify_ssl=conn.verify_ssl)
     url = f"{conn.base_url}{path}"
     headers = {"X-API-KEY": conn.api_key, "Accept": "application/json"}
@@ -352,6 +353,9 @@ async def _request(
                 raw = await resp.content.read(_MAX_BODY_BYTES + 1)
                 if len(raw) > _MAX_BODY_BYTES:
                     raise UniFiError("The console response is too large to process.")
+                # The spec documents DELETE's 200 with no body; a read must still carry JSON.
+                if not raw.strip() and method.upper() != "GET":
+                    return None
                 return json.loads(raw)
     except UniFiError:
         raise

@@ -70,6 +70,7 @@ from .const import (
     CONF_UNIFI_NETWORK_VERIFY_SSL,
     CONF_UNIFI_NETWORK_WRITE_API_KEY,
     CONF_UNIFI_NETWORK_WRITE_ENABLED,
+    DEFAULT_UNIFI_NETWORK_WRITE_ENABLED,
     CONF_UNIFI_HISTORY_RETENTION_DAYS,
     CONF_UNIFI_MONITOR_ENABLED,
     CONF_UNIFI_MONITOR_INTERVAL,
@@ -118,6 +119,7 @@ from .snmp import (
     validate_snmp_passphrase,
     validate_snmp_username,
 )
+from .unifi_containment import PRESETS as CONTAINMENT_PRESETS
 
 _LOGGER = logging.getLogger(__name__)
 _SYSLOG_DNS_LABEL = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
@@ -355,6 +357,10 @@ def async_register_websocket_api(hass: HomeAssistant) -> None:
         ws_unifi_history_summary,
         ws_unifi_history_threats,
         ws_unifi_history_client,
+        ws_unifi_containment_plan,
+        ws_unifi_containment_apply,
+        ws_unifi_containment_release,
+        ws_unifi_containment_list,
         ws_dashboards_list,
         ws_dashboards_read,
         ws_dashboards_validate,
@@ -3104,6 +3110,151 @@ def ws_unifi_history_client(hass: HomeAssistant, connection, msg: dict) -> None:
             "events": runtime.unifi_history.client_timeline(mac, limit=msg["limit"]),
         },
     )
+
+
+# Client containment (unifi_containment.py). All four are owner-only: the plan
+# and the list name clients by MAC, address and network, and apply and release
+# create and delete gateway policies. Apply and release also need write-back
+# enabled with its own key, and both are audited whether they succeed or fail.
+_CONTAINMENT_MAC = vol.All(cv.string, vol.Length(min=12, max=17))
+
+
+def _containment_error(connection, msg_id: int, err: Exception) -> None:
+    from .unifi import UniFiError
+    from .unifi_containment import ContainmentError
+
+    if isinstance(err, ContainmentError):
+        connection.send_error(msg_id, err.reason, str(err))
+    elif isinstance(err, UniFiError):
+        connection.send_error(msg_id, "unifi_error", str(err))
+    else:
+        connection.send_error(msg_id, "unknown_error", f"Unexpected error: {err}")
+
+
+@require_owner
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "ha_soc/unifi_containment/plan",
+        vol.Required("mac"): _CONTAINMENT_MAC,
+        vol.Required("preset"): vol.In(CONTAINMENT_PRESETS),
+    }
+)
+@websocket_api.async_response
+async def ws_unifi_containment_plan(hass: HomeAssistant, connection, msg: dict) -> None:
+    from .unifi_containment import async_plan
+
+    runtime = _runtime(hass)
+    try:
+        plan = await async_plan(hass, runtime.store, runtime.secrets, msg["mac"], msg["preset"])
+    except Exception as err:  # noqa: BLE001 - the panel gets a reason, never a trace
+        if not _is_expected_containment_error(err):
+            _LOGGER.exception("Unexpected UniFi containment plan error")
+        _containment_error(connection, msg["id"], err)
+        return
+    connection.send_result(msg["id"], plan)
+
+
+@require_owner
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "ha_soc/unifi_containment/apply",
+        vol.Required("mac"): _CONTAINMENT_MAC,
+        vol.Required("preset"): vol.In(CONTAINMENT_PRESETS),
+    }
+)
+@websocket_api.async_response
+async def ws_unifi_containment_apply(hass: HomeAssistant, connection, msg: dict) -> None:
+    from .unifi_containment import async_apply
+
+    runtime = _runtime(hass)
+    detail: dict[str, Any] = {"mac": msg["mac"].strip().lower(), "preset": msg["preset"]}
+    try:
+        result = await async_apply(hass, runtime.store, runtime.secrets, msg["mac"], msg["preset"])
+    except Exception as err:  # noqa: BLE001
+        if not _is_expected_containment_error(err):
+            _LOGGER.exception("Unexpected UniFi containment apply error")
+        runtime.audit.async_log(
+            "unifi_containment",
+            user_id=connection.user.id,
+            detail={
+                **detail,
+                "action": "contain_failed",
+                "reason": getattr(err, "reason", "unifi_error"),
+                "error": str(err),
+                **getattr(err, "detail", {}),
+            },
+        )
+        _containment_error(connection, msg["id"], err)
+        return
+    runtime.audit.async_log(
+        "unifi_containment",
+        user_id=connection.user.id,
+        detail={
+            **detail,
+            "action": "contained",
+            "policy_ids": [p["id"] for p in result["policies"]],
+            "acl_rule_ids": [r["id"] for r in result["acl_rules"]],
+            "reordered": result["reordered"],
+        },
+    )
+    connection.send_result(msg["id"], result)
+
+
+@require_owner
+@websocket_api.websocket_command(
+    {vol.Required("type"): "ha_soc/unifi_containment/release", vol.Required("mac"): _CONTAINMENT_MAC}
+)
+@websocket_api.async_response
+async def ws_unifi_containment_release(hass: HomeAssistant, connection, msg: dict) -> None:
+    from .unifi_containment import async_release
+
+    runtime = _runtime(hass)
+    detail: dict[str, Any] = {"mac": msg["mac"].strip().lower()}
+    try:
+        result = await async_release(hass, runtime.store, runtime.secrets, msg["mac"])
+    except Exception as err:  # noqa: BLE001
+        if not _is_expected_containment_error(err):
+            _LOGGER.exception("Unexpected UniFi containment release error")
+        runtime.audit.async_log(
+            "unifi_containment",
+            user_id=connection.user.id,
+            detail={
+                **detail,
+                "action": "release_failed",
+                "reason": getattr(err, "reason", "unifi_error"),
+                "error": str(err),
+                **getattr(err, "detail", {}),
+            },
+        )
+        _containment_error(connection, msg["id"], err)
+        return
+    runtime.audit.async_log(
+        "unifi_containment",
+        user_id=connection.user.id,
+        detail={**detail, "action": "released", "deleted": result["deleted"]},
+    )
+    connection.send_result(msg["id"], result)
+
+
+@require_owner
+@websocket_api.websocket_command({vol.Required("type"): "ha_soc/unifi_containment/list"})
+@websocket_api.async_response
+async def ws_unifi_containment_list(hass: HomeAssistant, connection, msg: dict) -> None:
+    from .unifi_containment import async_list
+
+    runtime = _runtime(hass)
+    result = await async_list(hass, runtime.store, runtime.secrets)
+    result["write_enabled"] = bool(
+        runtime.store.settings.get(CONF_UNIFI_NETWORK_WRITE_ENABLED, DEFAULT_UNIFI_NETWORK_WRITE_ENABLED)
+    )
+    connection.send_result(msg["id"], result)
+
+
+def _is_expected_containment_error(err: Exception) -> bool:
+    from .unifi import UniFiError
+    from .unifi_containment import ContainmentError
+
+    return isinstance(err, (ContainmentError, UniFiError))
 
 
 def _ssh_enabled(hass: HomeAssistant) -> bool:
