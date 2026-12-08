@@ -519,6 +519,11 @@ export interface HaSocSettings {
   unifi_network_write_enabled: boolean;
   unifi_network_write_api_key?: string | null;
   unifi_network_write_api_key_set?: boolean;
+  // UniFi background monitor: off by default. Interval 30 to 600 s, retention 7 to 90 days.
+  unifi_monitor_enabled?: boolean;
+  unifi_monitor_interval?: number;
+  unifi_history_retention_days?: number;
+  unifi_threat_ignore_rules?: UniFiThreatIgnoreRule[];
   // Sparse per-rule threshold overrides: send only the changed fields, the server merges per field.
   detection_thresholds: Record<string, Record<string, number | boolean>>;
   access_level: AccessLevel;
@@ -1919,6 +1924,170 @@ export const applySuggestion = (hass: HomeAssistant, findingId: string) =>
     type: "ha_soc/network_security/suggestion_apply",
     finding_id: findingId,
   });
+
+// --- UniFi history (the background monitor's store; owner-only) ---
+
+export type UniFiThreatSeverity = "high" | "medium" | "low" | "unknown";
+
+export interface UniFiThreatIgnoreRule {
+  cidr: string;
+  match: "src" | "dst" | "either";
+  severities: UniFiThreatSeverity[];
+}
+
+export interface UniFiThreatEndpoint {
+  ip: string | null;
+  port: number | null;
+  mac: string | null;
+  country: string | null;
+}
+
+export interface UniFiThreatRow {
+  id: string;
+  ts: number; // epoch ms
+  severity: UniFiThreatSeverity;
+  action: "alert" | "block" | "unknown";
+  signature: string | null;
+  signature_id: number | null;
+  category: string | null;
+  src: UniFiThreatEndpoint;
+  dst: UniFiThreatEndpoint;
+  proto: string | null;
+  service: string | null;
+  interface: string | null;
+  source: "v2" | "ssh";
+  ignored?: boolean;
+}
+
+export interface UniFiMonitorPoll {
+  at: number;
+  clients_ok?: boolean;
+  clients_error?: string | null;
+  threats_source?: "v2" | "ssh" | null;
+  threats_degraded?: boolean;
+  threats_truncated?: boolean;
+  clients_complete?: boolean;
+  threats_error?: string | null;
+  threats_new?: number;
+  client_events?: number;
+}
+
+export interface UniFiHistorySummary {
+  enabled: boolean;
+  threats_24h: number;
+  threats_by_severity_24h: Record<string, number>;
+  threats_by_action_24h: Record<string, number>;
+  top_sources_24h: { ip: string; count: number }[];
+  client_events_24h: Record<"connected" | "disconnected" | "roamed" | "moved", number>;
+  clients_tracked: number;
+  clients_connected: number;
+  threats_stored: number;
+  client_events_stored: number;
+  oldest_threat_ts: number | null;
+  last_poll: UniFiMonitorPoll | null;
+}
+
+export interface UniFiClientEvent {
+  ts: number; // epoch ms
+  mac: string;
+  kind: "connected" | "disconnected" | "roamed" | "moved";
+  name?: string | null;
+  ssid?: string | null;
+  from_name?: string | null;
+  to_name?: string | null;
+  away_s?: number | null;
+  duration_s?: number | null;
+}
+
+export interface UniFiThreatQuery {
+  since_ms?: number;
+  severity?: UniFiThreatSeverity;
+  action?: "alert" | "block";
+  address?: string;
+  include_ignored?: boolean;
+  limit?: number;
+}
+
+export const fetchUniFiHistorySummary = (hass: HomeAssistant) =>
+  ws<UniFiHistorySummary>(hass, { type: "ha_soc/unifi_history/summary" });
+
+export const fetchUniFiThreats = (hass: HomeAssistant, query: UniFiThreatQuery = {}) =>
+  ws<{ threats: UniFiThreatRow[] }>(hass, { type: "ha_soc/unifi_history/threats", ...query });
+
+export const fetchUniFiClientHistory = (hass: HomeAssistant, mac: string, limit = 200) =>
+  ws<{ mac: string; client: Record<string, unknown> | null; events: UniFiClientEvent[] }>(hass, {
+    type: "ha_soc/unifi_history/client",
+    mac,
+    limit,
+  });
+
+// --- UniFi containment (owner-only; apply and release also need write-back) ---
+
+export type ContainmentPreset = "quarantine" | "no_internet" | "lan_only" | "internet_only";
+
+export interface ContainmentPlanPart {
+  role: string;
+  zone_pair?: [string, string];
+  body: Record<string, unknown>;
+}
+
+export interface ContainmentPlan {
+  mac: string;
+  preset: ContainmentPreset;
+  client: { name: string | null; ip: string; network: string | null; network_id: string | null };
+  zones: { client: { id: string; name: string | null }; external: { id: string; name: string | null } | null };
+  policies: ContainmentPlanPart[];
+  acl_rules: ContainmentPlanPart[];
+  limits: string[];
+  marker: string;
+  undo: string;
+  write_enabled: boolean;
+}
+
+export interface ContainmentObject {
+  id: string;
+  name?: string | null;
+  enabled?: boolean | null;
+  action?: string | null;
+  role?: string;
+}
+
+export interface ContainmentEntry {
+  mac: string;
+  preset: ContainmentPreset;
+  policies: ContainmentObject[];
+  acl_rules: ContainmentObject[];
+  issues: string[];
+  healthy: boolean;
+  client: { name: string | null; ip: string | null } | null;
+}
+
+export interface ContainmentList {
+  available: boolean;
+  error: string | null;
+  containments: ContainmentEntry[];
+  write_enabled: boolean;
+}
+
+// The dry run: reads only, returns the exact request bodies apply would send.
+export const planContainment = (hass: HomeAssistant, mac: string, preset: ContainmentPreset) =>
+  ws<ContainmentPlan>(hass, { type: "ha_soc/unifi_containment/plan", mac, preset });
+
+// Plans again server-side from a fresh read, then writes; rolls back on any failure.
+export const applyContainment = (hass: HomeAssistant, mac: string, preset: ContainmentPreset) =>
+  ws<{ mac: string; preset: ContainmentPreset; policies: ContainmentObject[]; acl_rules: ContainmentObject[]; reordered: string[][]; limits: string[] }>(
+    hass,
+    { type: "ha_soc/unifi_containment/apply", mac, preset },
+  );
+
+export const releaseContainment = (hass: HomeAssistant, mac: string) =>
+  ws<{ mac: string; deleted: ContainmentObject[]; remaining: ContainmentObject[]; errors: string[] }>(hass, {
+    type: "ha_soc/unifi_containment/release",
+    mac,
+  });
+
+export const fetchContainments = (hass: HomeAssistant) =>
+  ws<ContainmentList>(hass, { type: "ha_soc/unifi_containment/list" });
 
 // The calling user's own "Customize" layout for one view, never another user's.
 export const fetchLayout = (hass: HomeAssistant, viewId: string) =>
