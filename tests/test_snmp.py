@@ -78,7 +78,7 @@ async def supervisor_entry(hass: HomeAssistant, supervisor_user) -> MockConfigEn
 
 
 def test_snmp_validators_reject_weak_or_wildcard_values() -> None:
-    assert snmp_ip_address("192.168.30.3") == "192.168.30.3"
+    assert snmp_ip_address("192.0.2.3") == "192.0.2.3"
     assert validate_snmp_username("solarwinds_sem") == "solarwinds_sem"
     assert validate_snmp_passphrase(AUTH_PASS) == AUTH_PASS
     assert snmp_ip_address("2001:db8::10") == "2001:db8::10"
@@ -99,7 +99,7 @@ def test_snmp_validators_reject_weak_or_wildcard_values() -> None:
 def test_enabled_config_requires_distinct_complete_authpriv() -> None:
     settings = {
         CONF_SNMP_ENABLED: True,
-        CONF_SNMP_LISTEN_ADDRESS: "192.168.30.3",
+        CONF_SNMP_LISTEN_ADDRESS: "192.0.2.3",
         CONF_SNMP_PORT: 161,
         CONF_SNMP_USERNAME: "solarwinds_sem",
     }
@@ -141,7 +141,7 @@ async def test_probe_receives_credentials_only_on_generation_change(
     runtime.store.async_update_settings(
         **{
             CONF_SNMP_ENABLED: True,
-            CONF_SNMP_LISTEN_ADDRESS: "192.168.30.3",
+            CONF_SNMP_LISTEN_ADDRESS: "192.0.2.3",
             CONF_SNMP_PORT: 161,
             CONF_SNMP_USERNAME: "solarwinds_sem",
         }
@@ -358,7 +358,7 @@ async def test_snmp_status_ingest_is_bounded_and_non_secret(
                 "enabled": True,
                 "running": True,
                 "generation": "a" * 64,
-                "listen_address": "192.168.30.3",
+                "listen_address": "192.0.2.3",
                 "port": 161,
             },
             "probe_secret": PROBE_SECRET,

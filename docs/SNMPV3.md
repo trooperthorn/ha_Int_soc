@@ -114,10 +114,10 @@ From a trusted management host with Net-SNMP tools:
 
 ```sh
 snmpget -v3 -l authPriv -u solarwinds_sem -a SHA-256 -A 'AUTH_PASSPHRASE' \
-  -x AES -X 'PRIV_PASSPHRASE' 192.168.30.3 1.3.6.1.2.1.1.3.0
+  -x AES -X 'PRIV_PASSPHRASE' 192.0.2.3 1.3.6.1.2.1.1.3.0
 
 snmpwalk -v3 -l authPriv -u solarwinds_sem -a SHA-256 -A 'AUTH_PASSPHRASE' \
-  -x AES -X 'PRIV_PASSPHRASE' 192.168.30.3 1.3.6.1.2.1.31.1.1
+  -x AES -X 'PRIV_PASSPHRASE' 192.0.2.3 1.3.6.1.2.1.31.1.1
 ```
 
 Negative tests are required before treating deployment as complete:

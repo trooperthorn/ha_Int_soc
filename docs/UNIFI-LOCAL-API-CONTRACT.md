@@ -171,7 +171,7 @@ UniFi OS 5.1.33 running Network 10.4.57, Suricata 8.
 | An alert row is `{_id, site_id, key, time (epoch ms, NumberLong), status, severity?, parameters, metadata}`. `parameters` carries `DEVICE` (the gateway), `SRC_IP` or `SRC_CLIENT` (`target_id` is an IP, or a MAC with `hostname` and `name`), `SRC_DEVICE` for an adopted device, `DST_IP`, `TRIGGER` for policy hits, and `INITIATOR_ID`. `severity` (`VERY_HIGH` seen) is present on threat rows. | Verified |
 | `INITIATOR_ID.target_id` resolves to no document in any Mongo database or Postgres database on the gateway (`ace`, `ace_stat`, `ulp-go-syslog`, `unifi-core` and the rest were searched by id). The Suricata signature id, category and rule name are not persisted anywhere readable on this release; the UI renders them from the daemon. This is a limit, not a gap in the search. | Verified |
 | Postgres 14 on `127.0.0.1:5432` holds `ulp-go-syslog` (`json_systemlog`: UniFi OS user sessions, API key add and remove, SSO binding) and `unifi-core` (`syslog_sender_settings`, `notifications`, `integration_keys`). Neither holds threat rows. | Verified |
-| A Suricata alert for the workstation at 192.168.30.27 on a watched interface, not exempted, fetching a URL matched by no shipped signature produced no `ace.alert` row, as expected; a real `THREAT_BLOCKED_KNOWN_SOURCE_CLIENT` for the same client to an IPv6 destination was already present. | Verified |
+| A Suricata alert for a workstation on a watched interface, not exempted, fetching a URL matched by no shipped signature produced no `ace.alert` row, as expected; a real `THREAT_BLOCKED_KNOWN_SOURCE_CLIENT` for the same client to an IPv6 destination was already present. | Verified |
 
 ### What HA SOC reads
 

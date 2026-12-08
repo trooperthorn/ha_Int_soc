@@ -1000,13 +1000,13 @@ export class HaSocSettingsView extends LitElement {
             IoT network CIDR
             <span class="muted" style="display:block;font-size:11.5px;"
               >The subnet whose DNS your UniFi gateway forwards to Pi-hole, e.g.
-              192.168.50.0/24. Used only to check whether it has a dedicated Pi-hole
+              203.0.113.0/24. Used only to check whether it has a dedicated Pi-hole
               client group — never to configure DNS itself.</span
             >
           </span>
           <input
             type="text"
-            placeholder="e.g. 192.168.50.0/24"
+            placeholder="e.g. 203.0.113.0/24"
             .value=${s.pihole_iot_cidr ?? ""}
             @change=${(e: Event) => {
               const v = (e.target as HTMLInputElement).value.trim();
@@ -1435,13 +1435,13 @@ export class HaSocSettingsView extends LitElement {
           <span>
             Listener IP
             <span class="muted" style="display:block;font-size:11.5px;"
-              >An exact Home Assistant address, such as 192.168.30.3; never 0.0.0.0, and not an
+              >An exact Home Assistant address, such as 192.0.2.3; never 0.0.0.0, and not an
               IPv6 link-local (fe80::) address.</span
             >
           </span>
           <input
             type="text"
-            placeholder="e.g. 192.168.30.3"
+            placeholder="e.g. 192.0.2.3"
             .value=${this._snmpValue("snmp_listen_address") ?? ""}
             @input=${(e: Event) => {
               const v = (e.target as HTMLInputElement).value.trim();
