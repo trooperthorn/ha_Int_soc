@@ -39,9 +39,16 @@ id="$(date -u +%Y%m%dT%H%M%SZ)-run-$(head -c 4 /dev/urandom | od -An -tx1 | tr -
 out_file="${SESSIONS_DIR}/${id}.out"
 started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
+# The output is capped while it is written, one byte past the limit so a
+# truncation can be told apart from output of exactly the limit. Capping
+# after the fact let a command such as `yes` fill /data within its timeout.
+# `env -u` keeps the Supervisor token out of the command's environment even
+# if the listener was ever started without the service script's unset.
+umask 077
 set +e
-timeout "${timeout_seconds}" bash -lc "${command}" >"${out_file}" 2>&1
-exit_code=$?
+timeout "${timeout_seconds}" env -u SUPERVISOR_TOKEN bash -lc "${command}" 2>&1 \
+    | head -c "$((MAX_OUTPUT_BYTES + 1))" >"${out_file}"
+exit_code=${PIPESTATUS[0]}
 set -e
 
 ended="$(date -u +%Y-%m-%dT%H:%M:%SZ)"

@@ -189,6 +189,9 @@ INGEST_SERVICE_SCHEMA = vol.Schema(
                                 str, vol.Length(max=SYSLOG_RECEIVER_MESSAGE_MAX)
                             ),
                             vol.Optional("raw"): bool,
+                            # The address the datagram came from; the
+                            # hostname above is only what the sender claims.
+                            vol.Optional("source_ip"): vol.Any(None, vol.All(str, vol.Length(max=45))),
                         }
                     )
                 ],
@@ -206,6 +209,7 @@ INGEST_SERVICE_SCHEMA = vol.Schema(
                 vol.Optional("port"): vol.Any(None, vol.All(vol.Coerce(int), vol.Range(min=1, max=65535))),
                 vol.Optional("entry_count"): vol.Any(None, vol.All(vol.Coerce(int), vol.Range(min=0))),
                 vol.Optional("last_received_at"): vol.Any(None, vol.All(str, vol.Length(max=64))),
+                vol.Optional("dropped"): vol.Any(None, vol.All(vol.Coerce(int), vol.Range(min=0))),
                 vol.Optional("error"): vol.Any(
                     None, vol.All(str, vol.Length(max=SYSLOG_RECEIVER_STATUS_ERROR_MAX))
                 ),
@@ -279,12 +283,25 @@ async def _async_supervisor_user_id(hass: HomeAssistant) -> str | None:
 
 def _addon_info(hass: HomeAssistant) -> dict[str, Any] | None:
     """This project's own add-on's cached info dict, or None if absent."""
+    slug = probe_addon_slug(hass)
+    if slug is None:
+        return None
+    return (cached_addons_info(hass) or {}).get(slug)
+
+
+def probe_addon_slug(hass: HomeAssistant) -> str | None:
+    """The Supervisor slug the Probe is installed under, or None.
+
+    Matched by the add-on's name (docs/decisions.md, 2026-09-03): the slug
+    carries a prefix the Supervisor derives from the repository URL, so
+    PROBE_ADDON_SLUG alone names no add-on on a repository install.
+    """
     addons = cached_addons_info(hass)
     if not addons:
         return None
-    for info in addons.values():
-        if info.get("name") == PROBE_ADDON_NAME:
-            return info
+    for slug, info in addons.items():
+        if info is not None and info.get("name") == PROBE_ADDON_NAME:
+            return slug
     return None
 
 

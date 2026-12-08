@@ -114,9 +114,9 @@ async def async_list_boots(hass: HomeAssistant) -> dict[str, Any]:
         result["error"] = "Boot history needs a Supervisor-based install."
         return result
     try:
-        from homeassistant.components.hassio.const import DATA_COMPONENT
+        from .supervisor_api import passthrough
 
-        hassio = hass.data[DATA_COMPONENT]
+        hassio = passthrough(hass)
         raw = await hassio.send_command(
             "/host/logs/boots", method="get", return_text=False, timeout=_LOG_FETCH_TIMEOUT
         )
@@ -193,9 +193,9 @@ async def async_fetch_container_log(
         return result
 
     try:
-        from homeassistant.components.hassio.const import DATA_COMPONENT
+        from .supervisor_api import passthrough
 
-        hassio = hass.data[DATA_COMPONENT]
+        hassio = passthrough(hass)
         text = await hassio.send_command(
             path,
             method="get",

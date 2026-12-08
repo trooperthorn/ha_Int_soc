@@ -30,7 +30,9 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
-from homeassistant.core import HomeAssistant
+from homeassistant.const import STATE_UNAVAILABLE
+from homeassistant.core import Context, HomeAssistant
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 import homeassistant.util.dt as dt_util
 
@@ -50,6 +52,17 @@ _LOGGER = logging.getLogger(__name__)
 AUDIT_CATEGORY_REFRESH = "hacs_refresh_all"
 AUDIT_CATEGORY_UPDATE = "hacs_update_all"
 AUDIT_CATEGORY_SET_OWNERS = "hacs_set_owners"
+AUDIT_CATEGORY_ENABLE_ENTITIES = "hacs_enable_update_entities"
+
+# Why an install cannot run for a row. Core drops an entity that is disabled,
+# not loaded, or unavailable from a service call with only a logged warning,
+# so an install through such an entity returns without error and does nothing.
+# The row says so instead of the run reporting it as installed.
+BLOCKED_NO_ENTITY = "no update entity"
+BLOCKED_DISABLED = "update entity disabled"
+BLOCKED_NOT_LOADED = "update entity not loaded"
+BLOCKED_UNAVAILABLE = "update entity unavailable"
+NOT_INSTALLED_ERROR = "the install finished but the installed version did not change"
 
 # A refresh is one or more GitHub calls per repository; HACS itself allows up
 # to 10 concurrent update_repository() calls (its own @concurrent decorator),
@@ -70,7 +83,7 @@ class HacsUnavailable(Exception):
 
 
 class HacsBusy(Exception):
-    """A refresh is already in progress."""
+    """A refresh or an update run is already in progress."""
 
 
 def _hacs(hass: HomeAssistant) -> Any:
@@ -103,9 +116,10 @@ def _entity_id(hass: HomeAssistant, repo: Any) -> str | None:
 
 
 def _release_date(data: Any) -> str | None:
-    """ISO 8601 release/update timestamp, defensively: last_updated (epoch-like
-    int, per HACS's own doc treated as possibly 0/missing) falls back to
-    last_fetched (a datetime), falls back to None. HACS's Python API is not a
+    """ISO 8601 release/update timestamp, defensively: last_updated falls back
+    to last_fetched (a datetime), falls back to None. HACS stored last_updated
+    as an epoch-like number (possibly 0 or missing); the Marketplace stores
+    GitHub's ``pushed_at`` there, an ISO 8601 string. Neither Python API is a
     stable one, so every read here is a getattr with a default.
     """
     last_updated = getattr(data, "last_updated", None)
@@ -114,6 +128,10 @@ def _release_date(data: Any) -> str | None:
             return datetime.fromtimestamp(last_updated, tz=timezone.utc).isoformat()
         except (OverflowError, OSError, ValueError):
             pass
+    if isinstance(last_updated, str) and last_updated:
+        parsed = dt_util.parse_datetime(last_updated)
+        if parsed is not None:
+            return parsed.isoformat()
     last_fetched = getattr(data, "last_fetched", None)
     if isinstance(last_fetched, datetime):
         try:
@@ -124,17 +142,42 @@ def _release_date(data: Any) -> str | None:
 
 
 def _owner(full_name: str) -> str:
-    """The GitHub owner from "owner/repo". Always present in data.full_name,
-    unlike data.authors (manifest codeowners), which is often empty and is
-    why the panel filters on this instead.
+    """The GitHub owner from "owner/repo", lowercased. Always present in
+    data.full_name, unlike data.authors (manifest codeowners), which is often
+    empty and is why the panel filters on this instead. GitHub owners are
+    case-insensitive and the saved filter is lowercased, so the owner is too:
+    a chip for "AlexxIT" compared against a saved "alexxit" used to hide
+    every row.
     """
-    return full_name.split("/", 1)[0] if "/" in full_name else ""
+    return full_name.split("/", 1)[0].lower() if "/" in full_name else ""
+
+
+def _blocked_reason(hass: HomeAssistant, entity_id: str | None) -> tuple[bool, bool, str | None]:
+    """(disabled, available, reason) for the update entity of a row.
+
+    The Marketplace that replaced HACS in core 2026.11 adopted the HACS update
+    entities with their registry flags, so an install that had them disabled
+    keeps them disabled. A disabled entity has no state, and a service call
+    that names it is a no-op with a warning in the log (helpers/target.py).
+    """
+    if not entity_id:
+        return False, False, BLOCKED_NO_ENTITY
+    entry = er.async_get(hass).async_get(entity_id)
+    if entry is not None and entry.disabled_by is not None:
+        return True, False, BLOCKED_DISABLED
+    state = hass.states.get(entity_id)
+    if state is None:
+        return False, False, BLOCKED_NOT_LOADED
+    if state.state == STATE_UNAVAILABLE:
+        return False, False, BLOCKED_UNAVAILABLE
+    return False, True, None
 
 
 def _row(hass: HomeAssistant, repo: Any) -> dict[str, Any]:
     data = repo.data
     entity_id = _entity_id(hass, repo)
     state = hass.states.get(entity_id) if entity_id else None
+    disabled, available, blocked = _blocked_reason(hass, entity_id)
     authors = getattr(data, "authors", None)
     full_name = str(data.full_name)
     return {
@@ -147,6 +190,9 @@ def _row(hass: HomeAssistant, repo: Any) -> dict[str, Any]:
         "pending_update": bool(getattr(repo, "pending_update", False)),
         "entity_id": entity_id,
         "entity_state": state.state if state else None,
+        "entity_disabled": disabled,
+        "entity_available": available,
+        "blocked_reason": blocked,
         "in_progress": bool(state.attributes.get("in_progress")) if state else False,
         "authors": list(authors) if authors else [],
         "last_updated": _release_date(data),
@@ -184,12 +230,25 @@ def _progress(last: dict[str, Any]) -> dict[str, Any]:
             started = None
         if started is None or dt_util.utcnow() - started > STALE_REFRESH_AFTER:
             in_progress = False
+    update_in_progress = bool(last.get("update_in_progress"))
+    update_started_at = last.get("update_started_at")
+    if update_in_progress and update_started_at:
+        try:
+            update_started = dt_util.parse_datetime(update_started_at)
+        except (TypeError, ValueError):
+            update_started = None
+        if update_started is None or dt_util.utcnow() - update_started > STALE_REFRESH_AFTER:
+            update_in_progress = False
     return {
         "refresh_in_progress": in_progress,
         "refresh_total": int(last.get("refresh_total") or 0),
         "refresh_done": int(last.get("refresh_done") or 0),
         "refresh_failed": int(last.get("refresh_failed") or 0),
         "refresh_started_at": started_at if in_progress else None,
+        "update_in_progress": update_in_progress,
+        "update_total": int(last.get("update_total") or 0),
+        "update_done": int(last.get("update_done") or 0),
+        "update_current": last.get("update_current") if update_in_progress else None,
     }
 
 
@@ -216,6 +275,7 @@ async def async_hacs_status(hass: HomeAssistant, store: Any) -> dict[str, Any]:
     last = (store.data.get("hacs_updates") or {}) if hasattr(store, "data") else {}
     owner_filter = list(last.get("owners") or [])
     progress = _progress(last)
+    label = manager_label(hass)
     try:
         hacs = _hacs(hass)
         repos = _downloaded(hacs)
@@ -223,8 +283,10 @@ async def async_hacs_status(hass: HomeAssistant, store: Any) -> dict[str, Any]:
         return {
             "available": False,
             "reason": str(err),
+            "label": label,
             "repositories": [],
             "pending": 0,
+            "disabled_entities": 0,
             "last_refresh": last.get("last_refresh"),
             "last_update": last.get("last_update"),
             "owner_filter": owner_filter,
@@ -235,8 +297,10 @@ async def async_hacs_status(hass: HomeAssistant, store: Any) -> dict[str, Any]:
     return {
         "available": True,
         "reason": None,
+        "label": label,
         "repositories": rows,
         "pending": sum(1 for r in rows if r["pending_update"]),
+        "disabled_entities": sum(1 for r in rows if r["entity_disabled"]),
         "last_refresh": last.get("last_refresh"),
         "last_update": last.get("last_update"),
         "owner_filter": owner_filter,
@@ -333,6 +397,7 @@ async def async_hacs_refresh_all(
         user_id=user_id,
         detail={
             "owners": owners or [],
+            "repository_ids": repository_ids or [],
             "selected": total,
             "refreshed": len(refreshed),
             "failed": failed,
@@ -359,45 +424,99 @@ async def async_hacs_update_all(
     owners: list[str] | None = None,
     repository_ids: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Install every pending HACS update within the selection through update.install."""
+    """Install every pending update within the selection through update.install.
+
+    Each install runs as the requesting user (``Context(user_id=...)``), so the
+    Marketplace checks that user's acceptance of its warning and core's
+    logbook names who installed it. A row whose update entity is disabled,
+    not loaded, or unavailable is skipped with that reason: core would drop
+    the entity from the call with only a log warning. After each call the
+    installed version is read back; a version that did not move is a failure,
+    whatever the service call returned.
+    """
     hacs = _hacs(hass)
     all_repos = _downloaded(hacs)
     repos = _select(all_repos, owners, repository_ids)
     narrowed = bool(owners) or bool(repository_ids)
+
+    last = dict(store.data.get("hacs_updates") or {})
+    if _progress(last)["update_in_progress"]:
+        raise HacsBusy("An update run is already in progress")
+
     installed: list[dict[str, Any]] = []
     skipped: list[dict[str, str]] = []
     failed: list[dict[str, str]] = []
+    plan: list[tuple[Any, dict[str, Any]]] = []
     for repo in repos:
         row = _row(hass, repo)
         if not row["pending_update"]:
             if narrowed:
                 skipped.append({"full_name": row["full_name"], "reason": "no update pending"})
             continue
-        if not row["entity_id"]:
-            skipped.append({"full_name": row["full_name"], "reason": "no update entity"})
+        if row["blocked_reason"]:
+            skipped.append({"full_name": row["full_name"], "reason": row["blocked_reason"]})
             continue
-        try:
-            async with asyncio.timeout(UPDATE_TIMEOUT_SECONDS):
-                await hass.services.async_call(
-                    "update", "install", {"entity_id": row["entity_id"]}, blocking=True
-                )
-            installed.append(
-                {
-                    "full_name": row["full_name"],
-                    "from": row["installed_version"],
-                    "to": row["available_version"],
-                    "entity_id": row["entity_id"],
-                }
-            )
-        except Exception as err:  # noqa: BLE001 - reported per repository
-            _LOGGER.warning("HACS update of %s failed: %s", row["full_name"], err)
-            failed.append({"full_name": row["full_name"], "error": str(err)})
+        plan.append((repo, row))
+
+    context = Context(user_id=user_id)
+    _remember(
+        store,
+        update_in_progress=bool(plan),
+        update_started_at=dt_util.utcnow().isoformat(),
+        update_total=len(plan),
+        update_done=0,
+        update_current=None,
+    )
+    async_dispatcher_send(hass, f"{SIGNAL_UPDATE}_hacs")
+    try:
+        for done, (repo, row) in enumerate(plan, start=1):
+            _remember(store, update_current=row["full_name"])
+            async_dispatcher_send(hass, f"{SIGNAL_UPDATE}_hacs")
+            before = row["installed_version"]
+            try:
+                async with asyncio.timeout(UPDATE_TIMEOUT_SECONDS):
+                    await hass.services.async_call(
+                        "update",
+                        "install",
+                        {"entity_id": row["entity_id"]},
+                        blocking=True,
+                        context=context,
+                    )
+            except Exception as err:  # noqa: BLE001 - reported per repository
+                _LOGGER.warning("Update of %s failed: %s", row["full_name"], err)
+                failed.append({"full_name": row["full_name"], "error": str(err)})
+            else:
+                after = getattr(repo, "display_installed_version", None)
+                if after == before:
+                    _LOGGER.warning("Update of %s did not change version %s", row["full_name"], before)
+                    failed.append({"full_name": row["full_name"], "error": NOT_INSTALLED_ERROR})
+                else:
+                    installed.append(
+                        {
+                            "full_name": row["full_name"],
+                            "category": row["category"],
+                            "from": before,
+                            "to": after,
+                            "entity_id": row["entity_id"],
+                        }
+                    )
+            _remember(store, update_done=done)
+    finally:
+        _remember(store, update_in_progress=False, update_current=None)
+        async_dispatcher_send(hass, f"{SIGNAL_UPDATE}_hacs")
+
     now = dt_util.utcnow().isoformat()
     _remember(store, last_update=now)
     audit.async_log(
         AUDIT_CATEGORY_UPDATE,
         user_id=user_id,
-        detail={"owners": owners or [], "installed": installed, "skipped": skipped, "failed": failed},
+        detail={
+            "owners": owners or [],
+            "repository_ids": repository_ids or [],
+            "installed": installed,
+            "skipped": skipped,
+            "failed": failed,
+        },
         flush=True,
     )
     return {
@@ -405,12 +524,53 @@ async def async_hacs_update_all(
         "skipped": skipped,
         "failed": failed,
         "at": now,
-        # HACS integrations take effect after a Core restart; the panel says so.
-        "restart_needed": any(i for i in installed),
+        # Integrations take effect after a Core restart; dashboard cards and
+        # themes load on the next browser refresh. The panel says which.
+        "restart_needed": any(i["category"] == "integration" for i in installed),
     }
 
 
-async def async_hacs_set_owners(store: Any, owners: list[str]) -> list[str]:
+async def async_enable_update_entities(
+    hass: HomeAssistant,
+    audit: "AuditLog",
+    *,
+    user_id: str | None,
+    repository_ids: list[str] | None = None,
+) -> dict[str, Any]:
+    """Re-enable disabled update entities of installed repositories.
+
+    Clearing ``disabled_by`` is the same registry write as the Enable toggle in
+    Settings > Entities. Core reloads the owning config entry about 30 seconds
+    later (config_entries.RELOAD_AFTER_UPDATE_DELAY), and only then do the
+    entities have a state, so the panel tells the user to wait.
+    """
+    hacs = _hacs(hass)
+    repos = _select(_downloaded(hacs), None, repository_ids)
+    registry = er.async_get(hass)
+    enabled: list[str] = []
+    for repo in repos:
+        entity_id = _entity_id(hass, repo)
+        entry = registry.async_get(entity_id) if entity_id else None
+        if entry is None or entry.disabled_by is None:
+            continue
+        registry.async_update_entity(entity_id, disabled_by=None)
+        enabled.append(entity_id)
+    audit.async_log(
+        AUDIT_CATEGORY_ENABLE_ENTITIES,
+        user_id=user_id,
+        detail={"enabled": enabled, "repository_ids": repository_ids or []},
+        flush=True,
+    )
+    return {"enabled": enabled, "count": len(enabled), "reload_after_seconds": 30}
+
+
+async def async_hacs_set_owners(
+    store: Any,
+    owners: list[str],
+    audit: "AuditLog | None" = None,
+    *,
+    user_id: str | None = None,
+) -> list[str]:
     """Persist the owner filter: stripped, lowercased, deduplicated, capped."""
     seen: list[str] = []
     for raw in owners:
@@ -420,6 +580,8 @@ async def async_hacs_set_owners(store: Any, owners: list[str]) -> list[str]:
         if len(seen) >= MAX_OWNERS:
             break
     _remember(store, owners=seen)
+    if audit is not None:
+        audit.async_log(AUDIT_CATEGORY_SET_OWNERS, user_id=user_id, detail={"owners": seen})
     return seen
 
 

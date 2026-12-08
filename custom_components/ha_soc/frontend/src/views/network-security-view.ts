@@ -36,6 +36,10 @@ import {
   fetchUnifiLedger,
   setSuggestionDecision,
   applySuggestion,
+  ContainmentList,
+  ContainmentEntry,
+  fetchContainments,
+  releaseContainment,
 } from "../data/ha-soc-ws";
 
 // Section ids are the ledger's own; the labels are the panel's.
@@ -343,6 +347,9 @@ export class HaSocNetworkSecurityView extends HaSocCustomizableView {
   @state() private _ledgerError: string | null = null;
   // Cosmetic: the Accept command is owner-gated on the server regardless.
   @state() private _isOwner = false;
+  @state() private _containments: ContainmentList | null = null;
+  @state() private _containmentError: string | null = null;
+  @state() private _releaseBusy: string | null = null;
   @state() private _ssh: SshStatus | null = null;
   @state() private _sshHost = "";
   @state() private _sshSelected: string[] = ["whoami"];
@@ -380,6 +387,7 @@ export class HaSocNetworkSecurityView extends HaSocCustomizableView {
         this._ssh = null;
       }
     }
+    void this._loadContainments();
     try {
       this._ledger = await fetchUnifiLedger(this.hass);
     } catch (e) {
@@ -393,6 +401,106 @@ export class HaSocNetworkSecurityView extends HaSocCustomizableView {
         history: [],
       };
     }
+  }
+
+  private async _loadContainments() {
+    try {
+      this._containments = await fetchContainments(this.hass);
+      this._containmentError = null;
+    } catch (e) {
+      this._containmentError = e instanceof Error ? e.message : String(e);
+    }
+  }
+
+  private async _release(entry: ContainmentEntry) {
+    const name = entry.client?.name || entry.mac;
+    const count = entry.policies.length + entry.acl_rules.length;
+    const ok = window.confirm(
+      `Release ${name} (${entry.mac}) from "${entry.preset}"?
+
+` +
+        `This deletes the ${count} firewall ${count === 1 ? "object" : "policies and ACL rules"} HA SOC created for it, ` +
+        `ACL rules first, and nothing else. To contain it again, use Contain on the Network tab.`
+    );
+    if (!ok) return;
+    this._releaseBusy = entry.mac;
+    this._containmentError = null;
+    try {
+      await releaseContainment(this.hass, entry.mac);
+    } catch (e) {
+      this._containmentError = e instanceof Error ? e.message : String(e);
+    } finally {
+      this._releaseBusy = null;
+      await this._loadContainments();
+    }
+  }
+
+  private _renderContainments() {
+    const list = this._containments;
+    if (this._containmentError && !list)
+      return html`<div class="card"><div class="alert">${this._containmentError}</div></div>`;
+    if (!list) return html`<div class="card">Loading…</div>`;
+    return html`
+      <div class="card">
+        <h3>Active containments (${list.containments.length})</h3>
+        ${this._containmentError ? html`<div class="alert">${this._containmentError}</div>` : nothing}
+        ${!list.available
+          ? html`<div class="alert">${list.error ?? "UniFi Network is not configured."}</div>`
+          : list.containments.length === 0
+            ? html`<div class="empty">
+                No client is contained. Use Contain on a client row in the Network tab; it previews the exact
+                gateway rules before anything is written.
+              </div>`
+            : html`<div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Client</th>
+                      <th>Preset</th>
+                      <th>Objects</th>
+                      <th>Health</th>
+                      <th></th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${list.containments.map(
+                      (c) => html`<tr>
+                        <td>
+                          <div style="font-weight:600;">${c.client?.name ?? "offline client"}</div>
+                          <div class="muted mono" style="font-size:11px;">${c.mac}${c.client?.ip ? ` · ${c.client.ip}` : ""}</div>
+                        </td>
+                        <td>${c.preset}</td>
+                        <td>${c.policies.length} ${c.policies.length === 1 ? "policy" : "policies"}${c.acl_rules.length
+                            ? `, ${c.acl_rules.length} ACL rule(s)`
+                            : ""}</td>
+                        <td>
+                          ${c.healthy
+                            ? html`<span class="pill good"><span class="dot"></span>in place</span>`
+                            : html`<span class="pill high"><span class="dot"></span>changed outside HA SOC</span>
+                                <div class="muted" style="font-size:11px;">${c.issues.join("; ")}</div>`}
+                        </td>
+                        <td>
+                          ${list.write_enabled
+                            ? html`<button
+                                class="ha-btn"
+                                ?disabled=${this._releaseBusy === c.mac}
+                                @click=${() => this._release(c)}
+                              >
+                                Release
+                              </button>`
+                            : html`<span class="muted" style="font-size:11px;">write-back off</span>`}
+                        </td>
+                      </tr>`
+                    )}
+                  </tbody>
+                </table>
+              </div>`}
+        <div class="note muted" style="font-size:11.5px;margin-top:8px;">
+          Read from the console: every policy and ACL rule whose description carries the HA SOC containment marker.
+          Release deletes only those.
+        </div>
+      </div>
+    `;
   }
 
   render() {
@@ -412,6 +520,7 @@ export class HaSocNetworkSecurityView extends HaSocCustomizableView {
       },
       { id: "zone_matrix", title: "Zone Matrix", render: () => this._renderZoneMatrixCard(o.firewall_policies) },
       { id: "acl", title: "ACL Rules", render: () => this._renderAcl(o.acl) },
+      { id: "containments", title: "Active Containments", render: () => this._renderContainments() },
       {
         id: "config_ledger",
         title: "Configuration Baseline",
@@ -1061,6 +1170,7 @@ export class HaSocNetworkSecurityView extends HaSocCustomizableView {
     const ok = window.confirm(
       `${f.remediation.label} on the UniFi controller now?\n\n` +
         `This is a real configuration change made with the write-scoped key. ` +
+        `HA SOC writes the whole rule back, so an edit made to it in UniFi since this page loaded is overwritten. ` +
         `To undo: ${f.remediation.reversible}`
     );
     if (!ok) return;

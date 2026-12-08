@@ -161,18 +161,25 @@ def parse_syslog_line(
         # strip it before any "[...]" element(s) so it never leaks into the message.
         if message.startswith("-"):
             message = message[1:].lstrip()
-        while message.startswith("["):
+        # One index walks the elements; slicing the remainder after each
+        # one made a datagram of many "[]" quadratic to parse.
+        pos, end = 0, len(message)
+        while pos < end and message[pos] == "[":
             depth = 0
-            for idx, ch in enumerate(message):
+            for idx in range(pos, end):
+                ch = message[idx]
                 if ch == "[":
                     depth += 1
                 elif ch == "]":
                     depth -= 1
                     if depth == 0:
-                        message = message[idx + 1 :].lstrip()
+                        pos = idx + 1
+                        while pos < end and message[pos].isspace():
+                            pos += 1
                         break
             else:
                 break
+        message = message[pos:]
         timestamp = match.group("timestamp")
         if timestamp == "-":
             timestamp = receipt_time.isoformat()
@@ -217,6 +224,9 @@ def parse_syslog_line(
     }
 
 
+PROBE_ACCEPTS = ("source_ip", "dropped")
+
+
 async def async_config_for_probe(settings: dict[str, Any]) -> dict[str, Any]:
     """Build the Probe-facing syslog receiver config, including a change token.
 
@@ -229,4 +239,7 @@ async def async_config_for_probe(settings: dict[str, Any]) -> dict[str, Any]:
     generation = hashlib.sha256(
         json.dumps(material, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
-    return {**material, "generation": generation}
+    # Optional fields this integration's ingest schema takes from the Probe:
+    # the sender's address on each entry and a count of entries the Probe
+    # dropped. Outside the generation, so offering them never forces a rebind.
+    return {**material, "generation": generation, "accepts": list(PROBE_ACCEPTS)}

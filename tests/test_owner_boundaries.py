@@ -30,7 +30,7 @@ from custom_components.ha_soc.const import (
 ISOLATED_CONFIG_DIR = True
 
 KEY = "wpi_" + "a" * 32
-FIRST_URL = "http://192.168.1.50:8000"
+FIRST_URL = "http://10.0.0.50:8000"
 
 
 async def _no_push(self) -> None:

@@ -624,11 +624,11 @@ class DeviceVulnerabilityTracker:
         *,
         user_id: str | None,
         note: str | None = None,
-    ) -> None:
+    ) -> dict[str, Any] | None:
         if status not in _VALID_STATUSES:
             raise ValueError(f"Invalid finding status: {status!r}")
 
-        self.store.async_set_finding_status(
+        return self.store.async_set_finding_status(
             FINDINGS_TABLE,
             finding_id,
             status,
