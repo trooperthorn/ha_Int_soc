@@ -474,6 +474,11 @@ export class HaSocPanel extends LitElement {
           .customizeMode=${cm}
         ></ha-soc-network-devices-view>`;
       case "network":
+        // Defense in depth: network/overview is owner-only and would reject a non-owner anyway.
+        if (!this._access?.is_owner) {
+          return html`<div class="denied"><div class="icon">🔒</div><h2>Owner only</h2>
+            <p>The UniFi network overview lists every client and device, so it is available to the account owner only.</p></div>`;
+        }
         return html`<ha-soc-network-view
           .hass=${this.hass}
           .customizeMode=${cm}
@@ -481,6 +486,11 @@ export class HaSocPanel extends LitElement {
           @client-filter-consumed=${() => (this._pendingNetworkFilter = null)}
         ></ha-soc-network-view>`;
       case "network_security":
+        // Defense in depth: network_security/overview is owner-only on the server.
+        if (!this._access?.is_owner) {
+          return html`<div class="denied"><div class="icon">🔒</div><h2>Owner only</h2>
+            <p>Network Security shows the firewall policies, ACL rules and client addresses, so it is available to the account owner only.</p></div>`;
+        }
         return html`<ha-soc-network-security-view
           .hass=${this.hass}
           .customizeMode=${cm}

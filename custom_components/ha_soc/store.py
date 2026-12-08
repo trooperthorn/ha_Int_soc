@@ -49,6 +49,9 @@ from .const import (
     DEFAULT_SYSLOG_TLS_VERIFY,
     DEFAULT_SYSLOG_TRANSPORT,
     DEFAULT_TECHNITIUM_VERIFY_SSL,
+    DEFAULT_UNIFI_HISTORY_RETENTION_DAYS,
+    DEFAULT_UNIFI_MONITOR_ENABLED,
+    DEFAULT_UNIFI_MONITOR_INTERVAL,
     DEFAULT_UNIFI_NETWORK_WRITE_ENABLED,
     DEFAULT_UNIFI_VERIFY_SSL,
     DETECTION_RESOLVED,
@@ -121,6 +124,11 @@ class SettingsData(TypedDict):
     # Suggestion write-back; the write key lives in the secret store.
     unifi_network_write_enabled: bool
     unifi_network_verify_ssl: bool
+    # Background monitor (unifi_monitor.py) and its history file; off by default.
+    unifi_monitor_enabled: bool
+    unifi_monitor_interval: int
+    unifi_history_retention_days: int
+    unifi_threat_ignore_rules: list[dict[str, Any]]
     unifi_protect_host: str | None
     unifi_protect_verify_ssl: bool
     # Empty host means "not configured"; the app password lives in the secret store.
@@ -254,6 +262,10 @@ def default_store_data() -> StoreData:
             unifi_network_host=None,
             unifi_network_write_enabled=DEFAULT_UNIFI_NETWORK_WRITE_ENABLED,
             unifi_network_verify_ssl=DEFAULT_UNIFI_VERIFY_SSL,
+            unifi_monitor_enabled=DEFAULT_UNIFI_MONITOR_ENABLED,
+            unifi_monitor_interval=DEFAULT_UNIFI_MONITOR_INTERVAL,
+            unifi_history_retention_days=DEFAULT_UNIFI_HISTORY_RETENTION_DAYS,
+            unifi_threat_ignore_rules=[],
             unifi_protect_host=None,
             unifi_protect_verify_ssl=DEFAULT_UNIFI_VERIFY_SSL,
             pihole_host=None,

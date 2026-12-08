@@ -340,6 +340,7 @@ IMMEDIATE_FLUSH_CATEGORIES = frozenset(
         "ssh_key_change",
         "ssh_host_key_changed",
         "unifi_baseline_accepted",
+        "unifi_containment",
         "dashboard_file_denied",
         "detection_status_changed",
         "finding_status_changed",

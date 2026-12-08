@@ -16,6 +16,7 @@ from custom_components.ha_soc.const import (
     EVENT_NETWORK_DEVICE_BACK,
     EVENT_NETWORK_DEVICE_DOWN,
     EVENT_NETWORK_DEVICE_NEW,
+    EVENT_UNIFI_THREAT,
 )
 
 # Setting up the entry writes runtime files into the config directory; see conftest.py.
@@ -164,6 +165,7 @@ async def test_count_sensors_follow_the_inventory_and_have_no_attributes(hass: H
     [
         ("network_device_new.yaml", {EVENT_NETWORK_DEVICE_NEW}),
         ("network_device_offline.yaml", {EVENT_NETWORK_DEVICE_DOWN, EVENT_NETWORK_DEVICE_BACK}),
+        ("unifi_threat.yaml", {EVENT_UNIFI_THREAT}),
     ],
 )
 def test_blueprints_parse_and_trigger_on_the_events_the_integration_fires(name, event_types):

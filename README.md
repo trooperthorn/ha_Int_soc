@@ -218,7 +218,8 @@ URL a parser actually needs stays visible.
   client unless the owner enables suggestion write-back in Settings with a
   separate write-scoped key, and then the only actions are disabling a
   broad ACL rule or Firewall Policy from the Suggested changes tab, each
-  confirmed, audited, and read back. See below.
+  confirmed, audited, and read back, and releasing a client containment
+  (below). See below.
 - **Host Probe (optional add-on)**: real listening-port visibility on the
   Home Assistant host itself, via the optional companion
   [HA SOC Probe](ha_soc_probe/) add-on. See below.
@@ -248,6 +249,26 @@ URL a parser actually needs stays visible.
   the gateway does not persist, the Suricata signature behind a block, is
   reported as absent rather than guessed; the verified facts are in
   [`docs/UNIFI-LOCAL-API-CONTRACT.md`](docs/UNIFI-LOCAL-API-CONTRACT.md).
+- **UniFi monitor (optional, off by default)**: polls the console on an
+  interval you choose (60 seconds by default) to keep a history of IPS threat
+  events, with signature, category, ports and country, and of client
+  connects, disconnects, roams and wired moves, in its own file with an age
+  and size cap. Threat events come from the controller's private v2
+  `traffic-flows` read, the one recorded exception to the documented-API rule;
+  when the console refuses it the gateway's SSH block log stands in and the
+  panel says the view is degraded. It fires `ha_soc_unifi_threat` on the event
+  bus (with ignore rules by address and severity), fires client events only
+  for devices you watch, counts the last 24 hours in a sensor, and ships a
+  notification blueprint. History is owner-only.
+- **Client containment (owner-only, write-back only)**: cuts one client off
+  the internet, off the rest of its zone, or both (quarantine), with firewall
+  policies and a switch ACL rule matched on its MAC, created through the
+  documented Integration API with the write key. Preview shows the exact
+  rules before anything is written; apply moves them ahead of any earlier
+  ALLOW, reads the order back, and rolls back on any failure; every object is
+  marked, release deletes only marked objects, and the console's own rules are
+  the record, so a containment changed in the UniFi UI shows as such. The
+  gateway, UniFi devices and this server itself are refused.
 - **Terminal**: a recorded bash terminal in the panel that executes only on
   this server, in the optional `ha_soc_terminal` app from this repository.
   The app has no ingress and no host port; the panel is the only door, behind
@@ -496,6 +517,10 @@ custom_components/ha_soc/
 ├── ssh_devices.py  - read-only SSH collection from UniFi devices (Device SSH card)
 ├── unifi_ips.py  - gateway Threat Management posture and block log parsers, and
 │                           the IDS coverage findings (Network Security tab)
+├── unifi_threats.py  - IPS threat events from the v2 traffic-flows read, SSH fallback
+├── unifi_history.py  - the UniFi history file: threats, client events, presence
+├── unifi_monitor.py  - the opt-in background monitor, its bus events and sensor feed
+├── unifi_containment.py  - client containment: plan, apply, release, list
 ├── terminal.py  - the Terminal app's pairing service and the per-session proxy to
 │                           its terminal server (Terminal workspace)
 ├── config_hygiene.py  - Spook-inspired broken-reference sweep (service/device/area/
@@ -1019,9 +1044,11 @@ integration, not the network, and it's surfaced with a banner at the top.
 
 The **Network Security** tab is the security-audit surface for your UniFi
 Firewall Policies and ACL rules, the Home Assistant server's own exposure,
-and Pi-hole's DNS-level view of the IoT network, all read-only, all
-advisory. Nothing on this tab ever edits a UniFi rule or policy, toggles
-Pi-hole blocking, or reassigns a Pi-hole client to a group.
+and Pi-hole's DNS-level view of the IoT network, read-only and advisory
+unless the owner turns on write-back. Nothing on this tab toggles Pi-hole
+blocking or reassigns a Pi-hole client to a group; with write-back on, the
+owner can disable one broad rule from a suggestion and release a client
+containment listed under Active Containments.
 
 **Firewall Policies and ACL Rules are two genuinely separate UniFi
 resources, not two names for the same feature.** This was confirmed against
