@@ -70,6 +70,14 @@ from .const import (
     CONF_UNIFI_NETWORK_VERIFY_SSL,
     CONF_UNIFI_NETWORK_WRITE_API_KEY,
     CONF_UNIFI_NETWORK_WRITE_ENABLED,
+    DEFAULT_UNIFI_NETWORK_WRITE_ENABLED,
+    CONF_UNIFI_HISTORY_RETENTION_DAYS,
+    CONF_UNIFI_MONITOR_ENABLED,
+    CONF_UNIFI_MONITOR_INTERVAL,
+    CONF_UNIFI_THREAT_IGNORE_RULES,
+    UNIFI_MONITOR_INTERVAL_MAX,
+    UNIFI_MONITOR_INTERVAL_MIN,
+    UNIFI_THREAT_IGNORE_RULES_MAX,
     CONF_UNIFI_PROTECT_API_KEY,
     CONF_UNIFI_PROTECT_HOST,
     CONF_UNIFI_PROTECT_VERIFY_SSL,
@@ -111,6 +119,7 @@ from .snmp import (
     validate_snmp_passphrase,
     validate_snmp_username,
 )
+from .unifi_containment import PRESETS as CONTAINMENT_PRESETS
 
 _LOGGER = logging.getLogger(__name__)
 _SYSLOG_DNS_LABEL = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
@@ -134,6 +143,24 @@ def _syslog_host(value: Any) -> str | None:
     if not labels or any(not _SYSLOG_DNS_LABEL.fullmatch(label) for label in labels):
         raise vol.Invalid("Syslog host must be an IP address or DNS hostname")
     return host
+
+
+def _unifi_ignore_rule(value: Any) -> dict[str, Any]:
+    """One threat ignore rule: a network, which side it matches, and optionally
+    which severities. Normalized so the stored form is always the same shape."""
+    if not isinstance(value, dict):
+        raise vol.Invalid("An ignore rule must be an object")
+    try:
+        network = ipaddress.ip_network(str(value.get("cidr", "")).strip(), strict=False)
+    except ValueError as err:
+        raise vol.Invalid(f"Not an address or network: {value.get('cidr')!r}") from err
+    match = value.get("match", "either")
+    if match not in ("src", "dst", "either"):
+        raise vol.Invalid("match must be src, dst or either")
+    severities = value.get("severities") or []
+    if not isinstance(severities, list) or any(s not in ("high", "medium", "low", "unknown") for s in severities):
+        raise vol.Invalid("severities must be a list of high, medium, low or unknown")
+    return {"cidr": str(network), "match": match, "severities": sorted(set(severities))}
 
 
 def _detection_thresholds_schema() -> vol.Schema:
@@ -317,6 +344,7 @@ def async_register_websocket_api(hass: HomeAssistant) -> None:
         ws_health_list,
         ws_logs_fault,
         ws_logs_targets,
+        ws_logs_boots,
         ws_logs_container,
         ws_misconfig_set_status,
         ws_ssh_status,
@@ -327,6 +355,13 @@ def async_register_websocket_api(hass: HomeAssistant) -> None:
         ws_unifi_ledger_get,
         ws_unifi_ledger_accept,
         ws_unifi_network_references,
+        ws_unifi_history_summary,
+        ws_unifi_history_threats,
+        ws_unifi_history_client,
+        ws_unifi_containment_plan,
+        ws_unifi_containment_apply,
+        ws_unifi_containment_release,
+        ws_unifi_containment_list,
         ws_dashboards_list,
         ws_dashboards_read,
         ws_dashboards_validate,
@@ -2410,7 +2445,9 @@ async def ws_network_overview(hass: HomeAssistant, connection, msg: dict) -> Non
     connection.send_result(msg["id"], overview)
 
 
-@require_soc_access
+# Owner-only for the same reason as network/overview: it carries the firewall
+# policies, the ACL rules and every client's name, address and MAC.
+@require_owner
 @websocket_api.websocket_command({vol.Required("type"): "ha_soc/network_security/overview"})
 @websocket_api.async_response
 async def ws_network_security_overview(hass: HomeAssistant, connection, msg: dict) -> None:
@@ -2597,6 +2634,15 @@ async def ws_settings_get(hass: HomeAssistant, connection, msg: dict) -> None:
         vol.Optional(CONF_UNIFI_NETWORK_VERIFY_SSL): bool,
         vol.Optional(CONF_UNIFI_NETWORK_WRITE_ENABLED): bool,
         vol.Optional(CONF_UNIFI_NETWORK_WRITE_API_KEY): str,
+        # Background monitor; see unifi_monitor.py. No credentials.
+        vol.Optional(CONF_UNIFI_MONITOR_ENABLED): bool,
+        vol.Optional(CONF_UNIFI_MONITOR_INTERVAL): vol.All(
+            vol.Coerce(int), vol.Range(min=UNIFI_MONITOR_INTERVAL_MIN, max=UNIFI_MONITOR_INTERVAL_MAX)
+        ),
+        vol.Optional(CONF_UNIFI_HISTORY_RETENTION_DAYS): vol.All(vol.Coerce(int), vol.Range(min=7, max=90)),
+        vol.Optional(CONF_UNIFI_THREAT_IGNORE_RULES): vol.All(
+            [_unifi_ignore_rule], vol.Length(max=UNIFI_THREAT_IGNORE_RULES_MAX)
+        ),
         vol.Optional(CONF_UNIFI_PROTECT_HOST): vol.Any(str, None),
         vol.Optional(CONF_UNIFI_PROTECT_API_KEY): str,
         vol.Optional(CONF_UNIFI_PROTECT_VERIFY_SSL): bool,
@@ -2976,7 +3022,9 @@ async def ws_unifi_ledger_accept(hass: HomeAssistant, connection, msg: dict) -> 
     connection.send_result(msg["id"], {"baseline": baseline})
 
 
-@require_soc_access
+# Owner-only: which policies, ACL rules and SSIDs use a network is part of the
+# firewall map unifi_ledger/get keeps from non-owners.
+@require_owner
 @websocket_api.websocket_command(
     {
         vol.Required("type"): "ha_soc/unifi/network_references",
@@ -2997,6 +3045,217 @@ async def ws_unifi_network_references(hass: HomeAssistant, connection, msg: dict
         connection.send_error(msg["id"], "invalid_network_id", str(err))
         return
     connection.send_result(msg["id"], result)
+
+
+# --- UniFi history (background monitor) -------------------------------------
+# Owner-only, like network/overview: threat rows and the presence timeline name
+# clients by address and MAC and say where each device was and when.
+
+
+@require_owner
+@websocket_api.websocket_command({vol.Required("type"): "ha_soc/unifi_history/summary"})
+@callback
+def ws_unifi_history_summary(hass: HomeAssistant, connection, msg: dict) -> None:
+    runtime = _runtime(hass)
+    now_ms = int(dt_util.utcnow().timestamp() * 1000)
+    summary = runtime.unifi_history.summary(now_ms)
+    summary["enabled"] = runtime.unifi_monitor.enabled
+    connection.send_result(msg["id"], summary)
+
+
+@require_owner
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "ha_soc/unifi_history/threats",
+        vol.Optional("since_ms"): vol.Coerce(int),
+        vol.Optional("severity"): vol.In(["high", "medium", "low", "unknown"]),
+        vol.Optional("action"): vol.In(["alert", "block", "unknown"]),
+        vol.Optional("address"): vol.All(cv.string, vol.Length(max=64)),
+        vol.Optional("include_ignored", default=True): bool,
+        vol.Optional("limit", default=200): vol.All(vol.Coerce(int), vol.Range(min=1, max=500)),
+    }
+)
+@callback
+def ws_unifi_history_threats(hass: HomeAssistant, connection, msg: dict) -> None:
+    runtime = _runtime(hass)
+    address = (msg.get("address") or "").strip().lower() or None
+    rows = runtime.unifi_history.query_threats(
+        since_ms=msg.get("since_ms"),
+        severity=msg.get("severity"),
+        action=msg.get("action"),
+        address=address,
+        include_ignored=msg["include_ignored"],
+        limit=msg["limit"],
+    )
+    connection.send_result(msg["id"], {"threats": rows})
+
+
+@require_owner
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "ha_soc/unifi_history/client",
+        vol.Required("mac"): vol.All(cv.string, vol.Length(max=17)),
+        vol.Optional("limit", default=200): vol.All(vol.Coerce(int), vol.Range(min=1, max=500)),
+    }
+)
+@callback
+def ws_unifi_history_client(hass: HomeAssistant, connection, msg: dict) -> None:
+    runtime = _runtime(hass)
+    mac = msg["mac"].strip().lower()
+    client = runtime.unifi_history.clients.get(mac)
+    connection.send_result(
+        msg["id"],
+        {
+            "mac": mac,
+            "client": client,
+            "events": runtime.unifi_history.client_timeline(mac, limit=msg["limit"]),
+        },
+    )
+
+
+# Client containment (unifi_containment.py). All four are owner-only: the plan
+# and the list name clients by MAC, address and network, and apply and release
+# create and delete gateway policies. Apply and release also need write-back
+# enabled with its own key, and both are audited whether they succeed or fail.
+_CONTAINMENT_MAC = vol.All(cv.string, vol.Length(min=12, max=17))
+
+
+def _containment_error(connection, msg_id: int, err: Exception) -> None:
+    from .unifi import UniFiError
+    from .unifi_containment import ContainmentError
+
+    if isinstance(err, ContainmentError):
+        connection.send_error(msg_id, err.reason, str(err))
+    elif isinstance(err, UniFiError):
+        connection.send_error(msg_id, "unifi_error", str(err))
+    else:
+        connection.send_error(msg_id, "unknown_error", f"Unexpected error: {err}")
+
+
+@require_owner
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "ha_soc/unifi_containment/plan",
+        vol.Required("mac"): _CONTAINMENT_MAC,
+        vol.Required("preset"): vol.In(CONTAINMENT_PRESETS),
+    }
+)
+@websocket_api.async_response
+async def ws_unifi_containment_plan(hass: HomeAssistant, connection, msg: dict) -> None:
+    from .unifi_containment import async_plan
+
+    runtime = _runtime(hass)
+    try:
+        plan = await async_plan(hass, runtime.store, runtime.secrets, msg["mac"], msg["preset"])
+    except Exception as err:  # noqa: BLE001 - the panel gets a reason, never a trace
+        if not _is_expected_containment_error(err):
+            _LOGGER.exception("Unexpected UniFi containment plan error")
+        _containment_error(connection, msg["id"], err)
+        return
+    connection.send_result(msg["id"], plan)
+
+
+@require_owner
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "ha_soc/unifi_containment/apply",
+        vol.Required("mac"): _CONTAINMENT_MAC,
+        vol.Required("preset"): vol.In(CONTAINMENT_PRESETS),
+    }
+)
+@websocket_api.async_response
+async def ws_unifi_containment_apply(hass: HomeAssistant, connection, msg: dict) -> None:
+    from .unifi_containment import async_apply
+
+    runtime = _runtime(hass)
+    detail: dict[str, Any] = {"mac": msg["mac"].strip().lower(), "preset": msg["preset"]}
+    try:
+        result = await async_apply(hass, runtime.store, runtime.secrets, msg["mac"], msg["preset"])
+    except Exception as err:  # noqa: BLE001
+        if not _is_expected_containment_error(err):
+            _LOGGER.exception("Unexpected UniFi containment apply error")
+        runtime.audit.async_log(
+            "unifi_containment",
+            user_id=connection.user.id,
+            detail={
+                **detail,
+                "action": "contain_failed",
+                "reason": getattr(err, "reason", "unifi_error"),
+                "error": str(err),
+                **getattr(err, "detail", {}),
+            },
+        )
+        _containment_error(connection, msg["id"], err)
+        return
+    runtime.audit.async_log(
+        "unifi_containment",
+        user_id=connection.user.id,
+        detail={
+            **detail,
+            "action": "contained",
+            "policy_ids": [p["id"] for p in result["policies"]],
+            "acl_rule_ids": [r["id"] for r in result["acl_rules"]],
+            "reordered": result["reordered"],
+        },
+    )
+    connection.send_result(msg["id"], result)
+
+
+@require_owner
+@websocket_api.websocket_command(
+    {vol.Required("type"): "ha_soc/unifi_containment/release", vol.Required("mac"): _CONTAINMENT_MAC}
+)
+@websocket_api.async_response
+async def ws_unifi_containment_release(hass: HomeAssistant, connection, msg: dict) -> None:
+    from .unifi_containment import async_release
+
+    runtime = _runtime(hass)
+    detail: dict[str, Any] = {"mac": msg["mac"].strip().lower()}
+    try:
+        result = await async_release(hass, runtime.store, runtime.secrets, msg["mac"])
+    except Exception as err:  # noqa: BLE001
+        if not _is_expected_containment_error(err):
+            _LOGGER.exception("Unexpected UniFi containment release error")
+        runtime.audit.async_log(
+            "unifi_containment",
+            user_id=connection.user.id,
+            detail={
+                **detail,
+                "action": "release_failed",
+                "reason": getattr(err, "reason", "unifi_error"),
+                "error": str(err),
+                **getattr(err, "detail", {}),
+            },
+        )
+        _containment_error(connection, msg["id"], err)
+        return
+    runtime.audit.async_log(
+        "unifi_containment",
+        user_id=connection.user.id,
+        detail={**detail, "action": "released", "deleted": result["deleted"]},
+    )
+    connection.send_result(msg["id"], result)
+
+
+@require_owner
+@websocket_api.websocket_command({vol.Required("type"): "ha_soc/unifi_containment/list"})
+@websocket_api.async_response
+async def ws_unifi_containment_list(hass: HomeAssistant, connection, msg: dict) -> None:
+    from .unifi_containment import async_list
+
+    runtime = _runtime(hass)
+    result = await async_list(hass, runtime.store, runtime.secrets)
+    result["write_enabled"] = bool(
+        runtime.store.settings.get(CONF_UNIFI_NETWORK_WRITE_ENABLED, DEFAULT_UNIFI_NETWORK_WRITE_ENABLED)
+    )
+    connection.send_result(msg["id"], result)
+
+
+def _is_expected_containment_error(err: Exception) -> bool:
+    from .unifi import UniFiError
+    from .unifi_containment import ContainmentError
+
+    return isinstance(err, (ContainmentError, UniFiError))
 
 
 def _ssh_enabled(hass: HomeAssistant) -> bool:
