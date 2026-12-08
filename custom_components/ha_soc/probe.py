@@ -283,12 +283,25 @@ async def _async_supervisor_user_id(hass: HomeAssistant) -> str | None:
 
 def _addon_info(hass: HomeAssistant) -> dict[str, Any] | None:
     """This project's own add-on's cached info dict, or None if absent."""
+    slug = probe_addon_slug(hass)
+    if slug is None:
+        return None
+    return (cached_addons_info(hass) or {}).get(slug)
+
+
+def probe_addon_slug(hass: HomeAssistant) -> str | None:
+    """The Supervisor slug the Probe is installed under, or None.
+
+    Matched by the add-on's name (docs/decisions.md, 2026-09-03): the slug
+    carries a prefix the Supervisor derives from the repository URL, so
+    PROBE_ADDON_SLUG alone names no add-on on a repository install.
+    """
     addons = cached_addons_info(hass)
     if not addons:
         return None
-    for info in addons.values():
-        if info.get("name") == PROBE_ADDON_NAME:
-            return info
+    for slug, info in addons.items():
+        if info is not None and info.get("name") == PROBE_ADDON_NAME:
+            return slug
     return None
 
 

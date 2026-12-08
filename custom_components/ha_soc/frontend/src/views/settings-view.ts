@@ -53,6 +53,25 @@ const DETECTION_RULE_LABELS: Record<string, string> = {
   privilege_escalation: "Privilege escalation",
 };
 
+// The SNMP card's fields: staged in the card and applied together.
+type SnmpKey =
+  | "snmp_enabled"
+  | "snmp_listen_address"
+  | "snmp_port"
+  | "snmp_username"
+  | "snmp_auth_passphrase"
+  | "snmp_priv_passphrase";
+const SNMP_SECRET_KEYS: ReadonlySet<SnmpKey> = new Set(["snmp_auth_passphrase", "snmp_priv_passphrase"]);
+
+// ha_soc/probe/restart failure reasons, in the owner's terms.
+const PROBE_RESTART_REASONS: Record<string, string> = {
+  not_supervisor: "This Home Assistant installation has no Supervisor, so there is no add-on to restart",
+  hassio_unavailable: "The Supervisor integration is not available",
+  no_supervisor_client: "The Supervisor is not reachable",
+  probe_not_found: "The HA SOC Probe add-on is not installed",
+  restart_failed: "The Supervisor did not restart the add-on",
+};
+
 @customElement("ha-soc-settings-view")
 export class HaSocSettingsView extends LitElement {
   static styles = sharedStyles;
@@ -65,6 +84,8 @@ export class HaSocSettingsView extends LitElement {
   @state() private _loading = true;
   // Non-null when fetchSettings failed; the sub-loads degrade independently.
   @state() private _error: string | null = null;
+  // Non-null when the last immediate save was rejected; shown in a banner.
+  @state() private _saveError: string | null = null;
 
   connectedCallback(): void {
     super.connectedCallback();
@@ -98,9 +119,14 @@ export class HaSocSettingsView extends LitElement {
 
   private async _updateThreshold(rule: string, param: string, value: number | boolean) {
     // Sends only the touched field; the server merges and audits a per-field diff.
-    await updateSettings(this.hass, {
-      detection_thresholds: { [rule]: { [param]: value } },
-    } as Partial<HaSocSettings>);
+    try {
+      await updateSettings(this.hass, {
+        detection_thresholds: { [rule]: { [param]: value } },
+      } as Partial<HaSocSettings>);
+      this._saveError = null;
+    } catch (e: any) {
+      this._saveError = `Could not save the ${rule} threshold: ${e?.message ?? String(e)}`;
+    }
     this._thresholds = await fetchDetectionThresholds(this.hass);
   }
 
@@ -109,16 +135,63 @@ export class HaSocSettingsView extends LitElement {
   }
 
   // Applies immediately like every other tab's toggles; a staged-only change would not survive a tab switch.
+  // The SNMP card is the exception (see _applySnmp). Callers are @change handlers that do not
+  // await this, so a rejection is shown in the banner instead of being rethrown into nowhere.
   private async _update<K extends keyof HaSocSettings>(key: K, value: HaSocSettings[K]) {
     if (!this._settings) return;
     const previous = this._settings;
     this._settings = { ...this._settings, [key]: value };
     try {
       this._settings = await updateSettings(this.hass, { [key]: value });
-    } catch (e) {
+      this._saveError = null;
+    } catch (e: any) {
       this._settings = previous;
-      throw e;
+      this._saveError = `Could not save ${String(key)}: ${e?.message ?? String(e)}`;
     }
+  }
+
+  // SNMP credentials only make sense together. Saving each field on its own deployed a
+  // half-rotated credential pair to the Probe for a poll interval, and refused swapping
+  // the two passphrases, so the card stages its edits and sends them in one call.
+  @state() private _snmpDraft: Partial<Pick<HaSocSettings, SnmpKey>> = {};
+  @state() private _snmpApplying = false;
+  @state() private _snmpError: string | null = null;
+
+  private _snmpValue<K extends SnmpKey>(key: K): HaSocSettings[K] | undefined {
+    if (key in this._snmpDraft) return this._snmpDraft[key] as HaSocSettings[K];
+    return this._settings?.[key];
+  }
+
+  // undefined drops the key: an emptied passphrase box means "unchanged", and a field
+  // typed back to its saved value is no change at all.
+  private _stageSnmp<K extends SnmpKey>(key: K, value: HaSocSettings[K] | undefined) {
+    const draft: Record<string, unknown> = { ...this._snmpDraft };
+    if (value === undefined || (!SNMP_SECRET_KEYS.has(key) && value === this._settings?.[key])) {
+      delete draft[key];
+    } else {
+      draft[key] = value;
+    }
+    this._snmpDraft = draft as Partial<Pick<HaSocSettings, SnmpKey>>;
+    this._snmpError = null;
+  }
+
+  private async _applySnmp() {
+    if (!this._settings || Object.keys(this._snmpDraft).length === 0) return;
+    this._snmpApplying = true;
+    this._snmpError = null;
+    try {
+      this._settings = await updateSettings(this.hass, this._snmpDraft);
+      this._snmpDraft = {};
+    } catch (e: any) {
+      this._snmpError = e?.message ?? String(e);
+    } finally {
+      this._snmpApplying = false;
+    }
+  }
+
+  private _discardSnmp() {
+    this._snmpDraft = {};
+    this._snmpError = null;
   }
 
   // Per-card open/closed persistence. Default OPEN for every card; a missing
@@ -184,11 +257,20 @@ export class HaSocSettingsView extends LitElement {
       credential = !!s.snmp_auth_passphrase_set && !!s.snmp_priv_passphrase_set;
     }
 
-    if (host && credential) {
+    if (kind === "snmpv3" && s.snmp_config_error) {
+      color = "var(--status-critical)";
+      label = "config error";
+    } else if (host && credential) {
       color = "var(--status-good)";
       label = "configured";
       if (kind === "snmpv3" && s.snmp_status) {
-        if (s.snmp_status.error) {
+        if (s.snmp_status.stale) {
+          color = "var(--status-warning)";
+          label = "no report";
+        } else if (s.snmp_status.pending) {
+          color = "var(--status-warning)";
+          label = "applying";
+        } else if (s.snmp_status.error) {
           color = "var(--status-critical)";
           label = "error";
         } else if (s.snmp_status.running) {
@@ -275,7 +357,8 @@ export class HaSocSettingsView extends LitElement {
             >&#x2713; Restart requested</span
           >`
         : html`<span style="color:var(--status-critical);font-size:12.5px;"
-            >&#x2717; ${state.error ?? state.reason ?? "restart failed"}</span
+            >&#x2717; ${state.error ??
+            (state.reason ? PROBE_RESTART_REASONS[state.reason] ?? state.reason : "restart failed")}</span
           >`;
     }
     return html`
@@ -489,6 +572,122 @@ export class HaSocSettingsView extends LitElement {
     `;
   }
 
+  // Staged like the other SNMP fields; the box empties once the change is applied.
+  private _renderSnmpSecretField(
+    label: string,
+    key: "snmp_auth_passphrase" | "snmp_priv_passphrase",
+    isSet: boolean
+  ) {
+    return html`
+      <label class="settings-row">
+        <span>${label}</span>
+        <input
+          type="password"
+          autocomplete="new-password"
+          placeholder=${isSet ? "configured, type to replace" : "unset"}
+          .value=${(this._snmpDraft[key] as string | undefined) ?? ""}
+          @input=${(e: Event) => {
+            const v = (e.target as HTMLInputElement).value;
+            this._stageSnmp(key, v ? v : undefined);
+          }}
+        />
+      </label>
+    `;
+  }
+
+  private _renderSnmpApply() {
+    const dirty = Object.keys(this._snmpDraft).length > 0;
+    return html`
+      <div class="probe-error-actions" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:8px 0;">
+        <button
+          class="ha-btn"
+          ?disabled=${!dirty || this._snmpApplying}
+          @click=${() => this._applySnmp()}
+        >
+          ${this._snmpApplying ? "Applying…" : "Apply SNMP settings"}
+        </button>
+        <button
+          class="ha-btn"
+          ?disabled=${!dirty || this._snmpApplying}
+          @click=${() => this._discardSnmp()}
+        >
+          Discard
+        </button>
+        ${dirty && !this._snmpApplying
+          ? html`<span class="muted" style="font-size:12px;"
+              >Not applied yet. The fields are sent together, so a passphrase rotation never
+              reaches the Probe half done.</span
+            >`
+          : ""}
+      </div>
+      ${this._snmpError
+        ? html`
+            <div class="probe-error-notice" role="alert">
+              <div class="probe-error-text">${this._snmpError}</div>
+              <p class="probe-error-hint">Nothing was saved. Correct the field named above and apply again.</p>
+            </div>
+          `
+        : ""}
+    `;
+  }
+
+  private _renderSnmpStatus(s: HaSocSettings) {
+    const status = s.snmp_status;
+    const configError = s.snmp_config_error
+      ? html`
+          <div class="probe-error-notice" role="alert">
+            <div class="probe-error-text">${s.snmp_config_error}</div>
+            <p class="probe-error-hint">
+              The saved SNMP configuration cannot be used, so HA SOC is telling the Probe to keep
+              SNMP off until it is corrected above.
+            </p>
+          </div>
+        `
+      : "";
+    if (!status) {
+      return html`${configError}
+        <p class="muted" style="font-size:12px;">No SNMP status has been reported by the Probe yet.</p>`;
+    }
+    const where = `${status.listen_address}:${status.port}`;
+    const summary = status.error
+      ? status.running
+        ? `running the previous configuration on ${where}; the latest was not applied: ${status.error}`
+        : `not running: ${status.error}`
+      : status.running
+        ? `running on ${where}`
+        : status.enabled
+          ? "enabled, waiting for snmpd"
+          : "disabled";
+    const showNotice = (!!status.error && !status.pending) || !!status.stale;
+    return html`
+      ${configError}
+      <p class="muted" style="font-size:12px;">
+        Probe status: ${summary}.
+        ${status.reported_at ? ` Last report ${formatTimestamp(status.reported_at)}.` : ""}
+        ${status.pending && !status.stale
+          ? " The Probe has not reported on the latest saved configuration yet; it checks every 30 seconds."
+          : ""}
+      </p>
+      ${showNotice
+        ? html`
+            <div class="probe-error-notice">
+              <div class="probe-error-text">
+                ${status.stale
+                  ? "The Probe has stopped reporting SNMP status, so the status above may be out of date."
+                  : status.error}
+              </div>
+              <p class="probe-error-hint">
+                ${status.stale
+                  ? "The HA SOC Probe add-on may be stopped, or its SNMP supervisor may be stuck. Restarting the add-on restarts the supervisor."
+                  : "This message comes from the Probe. If it names a setting, correct it and apply again. Otherwise restart the add-on, and if the error persists, read the add-on's log (Settings, Add-ons, HA SOC Probe, Log)."}
+              </p>
+              ${this._renderProbeRestart()}
+            </div>
+          `
+        : ""}
+    `;
+  }
+
   render() {
     if (this._loading) return html`<div class="empty">Loading settings…</div>`;
     if (this._error || !this._settings) {
@@ -514,6 +713,21 @@ export class HaSocSettingsView extends LitElement {
               maintenance recency, popularity, and archived status — stay
               <em>“not collected”</em> until a token is set below. A token also raises
               GitHub's rate limit from 60 to 5,000 requests/hour.
+            </div>
+          `
+        : ""}
+
+      ${this._saveError
+        ? html`
+            <div
+              class="probe-error-notice"
+              role="alert"
+              style="position:sticky;top:0;z-index:2;margin-bottom:16px;"
+            >
+              <div class="probe-error-text">${this._saveError}</div>
+              <div class="probe-error-actions">
+                <button class="ha-btn" @click=${() => (this._saveError = null)}>Dismiss</button>
+              </div>
             </div>
           `
         : ""}
@@ -1221,16 +1435,17 @@ export class HaSocSettingsView extends LitElement {
           <span>
             Listener IP
             <span class="muted" style="display:block;font-size:11.5px;"
-              >An exact Home Assistant address, such as 192.168.30.3; never 0.0.0.0.</span
+              >An exact Home Assistant address, such as 192.168.30.3; never 0.0.0.0, and not an
+              IPv6 link-local (fe80::) address.</span
             >
           </span>
           <input
             type="text"
             placeholder="e.g. 192.168.30.3"
-            .value=${s.snmp_listen_address ?? ""}
-            @change=${(e: Event) => {
+            .value=${this._snmpValue("snmp_listen_address") ?? ""}
+            @input=${(e: Event) => {
               const v = (e.target as HTMLInputElement).value.trim();
-              this._update("snmp_listen_address", v ? v : null);
+              this._stageSnmp("snmp_listen_address", v ? v : null);
             }}
           />
         </label>
@@ -1240,8 +1455,11 @@ export class HaSocSettingsView extends LitElement {
             type="number"
             min="1"
             max="65535"
-            .value=${String(s.snmp_port)}
-            @change=${(e: Event) => this._update("snmp_port", Number((e.target as HTMLInputElement).value))}
+            .value=${String(this._snmpValue("snmp_port") ?? "")}
+            @input=${(e: Event) => {
+              const v = (e.target as HTMLInputElement).value;
+              this._stageSnmp("snmp_port", v === "" ? undefined : Number(v));
+            }}
           />
         </label>
         <label class="settings-row">
@@ -1249,19 +1467,19 @@ export class HaSocSettingsView extends LitElement {
           <input
             type="text"
             placeholder="e.g. solarwinds_sem"
-            .value=${s.snmp_username ?? ""}
-            @change=${(e: Event) => {
+            .value=${this._snmpValue("snmp_username") ?? ""}
+            @input=${(e: Event) => {
               const v = (e.target as HTMLInputElement).value.trim();
-              this._update("snmp_username", v ? v : null);
+              this._stageSnmp("snmp_username", v ? v : null);
             }}
           />
         </label>
-        ${this._renderSecretField(
+        ${this._renderSnmpSecretField(
           "Authentication passphrase (20+ characters)",
           "snmp_auth_passphrase",
           !!s.snmp_auth_passphrase_set
         )}
-        ${this._renderSecretField(
+        ${this._renderSnmpSecretField(
           "Privacy passphrase (20+ characters, different)",
           "snmp_priv_passphrase",
           !!s.snmp_priv_passphrase_set
@@ -1280,36 +1498,13 @@ export class HaSocSettingsView extends LitElement {
           </span>
           <input
             type="checkbox"
-            .checked=${s.snmp_enabled}
-            @change=${(e: Event) => this._update("snmp_enabled", (e.target as HTMLInputElement).checked)}
+            .checked=${!!this._snmpValue("snmp_enabled")}
+            @change=${(e: Event) =>
+              this._stageSnmp("snmp_enabled", (e.target as HTMLInputElement).checked)}
           />
         </label>
-        ${s.snmp_status
-          ? html`<p class="muted" style="font-size:12px;">
-              Probe status: ${s.snmp_status.error
-                ? `error — ${s.snmp_status.error}`
-                : s.snmp_status.running
-                  ? `running on ${s.snmp_status.listen_address}:${s.snmp_status.port}`
-                  : s.snmp_status.enabled
-                    ? "enabled, waiting for snmpd"
-                    : "disabled"}.
-              ${s.snmp_status.reported_at ? ` Last report ${formatTimestamp(s.snmp_status.reported_at)}.` : ""}
-            </p>`
-          : html`<p class="muted" style="font-size:12px;">No SNMP status has been reported by the Probe yet.</p>`}
-        ${s.snmp_status?.error
-          ? html`
-              <div class="probe-error-notice">
-                <div class="probe-error-text">${s.snmp_status.error}</div>
-                <p class="probe-error-hint">
-                  This usually means the Probe add-on hit a startup or permission problem.
-                  Restarting the add-on re-runs its setup; if the error persists after a
-                  restart, check the add-on's log (Settings → Add-ons → HA SOC Probe → Log)
-                  for the full detail.
-                </p>
-                ${this._renderProbeRestart()}
-              </div>
-            `
-          : ""}
+        ${this._renderSnmpApply()}
+        ${this._renderSnmpStatus(s)}
       </details>
       </div>
     `;
