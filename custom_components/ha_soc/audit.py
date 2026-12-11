@@ -354,6 +354,9 @@ IMMEDIATE_FLUSH_CATEGORIES = frozenset(
         "programming_session",
         "login_fail_suppressed",
         "audit_retention_cap_evicted",
+        "mfa_lockout",
+        "mfa_code_reused",
+        "mfa_touch_unavailable",
     }
 )
 IMMEDIATE_FLUSH_PREFIXES = ("firewall_",)

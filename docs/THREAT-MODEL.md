@@ -7,13 +7,17 @@ UniFi/Pi-hole API keys and telemetry, Protect metadata, the host/probe Docker
 boundary, audit-chain evidence, and availability of automations/security
 monitoring. Trust boundaries are: browser to HA WebSocket; HA core/shared
 integration process; HA to local controller APIs; HA to probe/Docker; HA to
-NVD/GitHub; and HA to the SIEM.
+NVD/GitHub; HA to YubiCloud when touch codes are used; and HA to the SIEM.
 
 ## Principal threats and controls
 
 | Threat | Impact | Implemented controls | Residual action |
 |---|---|---|---|
 | Non-owner admin changes an owner/admin target | privilege loss/takeover | server-side target classification; owner-only gates; owner deactivation refusal | retain regression tests and owner MFA |
+| Stolen password, or a password and an intercepted 6-digit code | account takeover | core's authenticator app; optional YubiKey touch, code reuse refusal and lockout; HIGH detection on repeated wrong codes; removal of a factor detected | require a key for administrators; avoid core's `notify` MFA module, which the guard does not cover |
+| YubiCloud unreachable or blocked by an attacker on the network path | sign-in with the password and 6-digit code alone | signed and verified replies; HIGH detection for each such sign-in | accepted: availability was chosen over strictness (see `decisions.md`) |
+| HA SOC not loaded, failed or removed | YubiKey, reuse and lockout checks absent | core still requires the 6-digit code; never password alone | keep HA SOC's setup errors visible; restart windows remain |
+| Deliberate wrong codes by someone who knows the password | that user's code entry stays locked under `enforced` | existing sessions unaffected; attempts during a lockout do not extend it; owner reset; HIGH detection | change the password |
 | API key exfiltration by redirect/log/error | controller compromise | secret store, redaction, masked representation, redirects disabled, bounded errors | verified TLS and key rotation |
 | Undocumented/private UniFi calls drift | false data or unexpected mutation | versioned read-only Local API contract tests | re-verify on controller upgrade |
 | A tool's forwarded audit history is edited, truncated, or forged | evidence loss for a panel programming session | Supervisor-context caller, per-source pinned secret, per-source chain head, break/gap/rewrite recorded in HA SOC's chain and raised as a HIGH detection | review the source's own log against HA SOC's copy; rotate the source secret |

@@ -21,6 +21,7 @@ import {
   testTechnitiumConnection,
   testUnifiNetworkConnection,
   testUnifiProtectConnection,
+  testYubicloudConnection,
   updateSettings,
 } from "../data/ha-soc-ws";
 
@@ -64,6 +65,14 @@ type SnmpKey =
   | "snmp_priv_passphrase";
 const SNMP_SECRET_KEYS: ReadonlySet<SnmpKey> = new Set(["snmp_auth_passphrase", "snmp_priv_passphrase"]);
 
+// Settings whose save error the Multi-Factor Sign-in card repeats.
+const MFA_SIGN_IN_KEYS: ReadonlySet<keyof HaSocSettings> = new Set([
+  "mfa_method",
+  "mfa_hardening",
+  "yubico_client_id",
+  "yubico_api_key",
+] as const);
+
 // ha_soc/probe/restart failure reasons, in the owner's terms.
 const PROBE_RESTART_REASONS: Record<string, string> = {
   not_supervisor: "This Home Assistant installation has no Supervisor, so there is no add-on to restart",
@@ -87,6 +96,8 @@ export class HaSocSettingsView extends LitElement {
   @state() private _error: string | null = null;
   // Non-null when the last immediate save was rejected; shown in a banner.
   @state() private _saveError: string | null = null;
+  // The setting that save was for, so a card can repeat the message next to it.
+  @state() private _saveErrorKey: keyof HaSocSettings | null = null;
 
   connectedCallback(): void {
     super.connectedCallback();
@@ -127,6 +138,7 @@ export class HaSocSettingsView extends LitElement {
       this._saveError = null;
     } catch (e: any) {
       this._saveError = `Could not save the ${rule} threshold: ${e?.message ?? String(e)}`;
+      this._saveErrorKey = null;
     }
     this._thresholds = await fetchDetectionThresholds(this.hass);
   }
@@ -237,6 +249,7 @@ export class HaSocSettingsView extends LitElement {
     } catch (e: any) {
       this._settings = previous;
       this._saveError = `Could not save ${String(key)}: ${e?.message ?? String(e)}`;
+      this._saveErrorKey = key;
     }
   }
 
@@ -386,7 +399,7 @@ export class HaSocSettingsView extends LitElement {
   @state() private _connectionTests: Map<string, ConnectionTestResult | "pending"> = new Map();
 
   private async _testConnection(
-    service: "unifi_network" | "unifi_protect" | "pihole" | "technitium"
+    service: "unifi_network" | "unifi_protect" | "pihole" | "technitium" | "yubicloud"
   ) {
     this._connectionTests = new Map(this._connectionTests).set(service, "pending");
     let result: ConnectionTestResult;
@@ -394,6 +407,7 @@ export class HaSocSettingsView extends LitElement {
       if (service === "unifi_network") result = await testUnifiNetworkConnection(this.hass);
       else if (service === "unifi_protect") result = await testUnifiProtectConnection(this.hass);
       else if (service === "pihole") result = await testPiholeConnection(this.hass);
+      else if (service === "yubicloud") result = await testYubicloudConnection(this.hass);
       else result = await testTechnitiumConnection(this.hass);
     } catch (e: any) {
       result = { ok: false, reachable: false, error: e?.message ?? String(e) };
@@ -401,7 +415,9 @@ export class HaSocSettingsView extends LitElement {
     this._connectionTests = new Map(this._connectionTests).set(service, result);
   }
 
-  private _renderTestConnection(service: "unifi_network" | "unifi_protect" | "pihole" | "technitium") {
+  private _renderTestConnection(
+    service: "unifi_network" | "unifi_protect" | "pihole" | "technitium" | "yubicloud"
+  ) {
     const state = this._connectionTests.get(service);
     const pending = state === "pending";
     let resultHtml = html``;
@@ -531,6 +547,7 @@ export class HaSocSettingsView extends LitElement {
       | "unifi_protect_api_key"
       | "pihole_api_key"
       | "technitium_api_token"
+      | "yubico_api_key"
       | "snmp_auth_passphrase"
       | "snmp_priv_passphrase",
     isSet: boolean
@@ -574,6 +591,84 @@ export class HaSocSettingsView extends LitElement {
           @change=${(e: Event) => this._updateSecuritySource(domain, (e.target as HTMLInputElement).checked)}
         />
       </div>
+    `;
+  }
+
+  private _renderMfaSignInCard(s: HaSocSettings) {
+    const touchReady = !!s.yubico_client_id && !!s.yubico_api_key_set;
+    return html`
+      <details class="card" ?open=${this._isOpen("mfa-sign-in")} @toggle=${(e: Event) => this._onToggle("mfa-sign-in", e)}>
+        <summary class="card-summary"><h3>Multi-Factor Sign-in</h3></summary>
+        <p class="muted" style="margin-top:-8px;font-size:12.5px;">
+          Adds checks to Home Assistant's own authenticator app step. Until HA SOC has
+          loaded after a restart, and whenever it is not running, the 6-digit code alone
+          is accepted.
+        </p>
+        <label class="settings-row">
+          <span>
+            Sign-in method
+            <span class="muted" style="display:block;font-size:11.5px;"
+              >Applies to accounts that have a YubiKey. Other accounts keep using the 6-digit
+              code.${touchReady ? "" : " Touch codes need the YubiCloud credentials below."}</span
+            >
+          </span>
+          <select
+            .value=${s.mfa_method}
+            @change=${(e: Event) =>
+              this._update("mfa_method", (e.target as HTMLSelectElement).value as HaSocSettings["mfa_method"])}
+          >
+            <option value="totp_only">6-digit code</option>
+            <option value="touch_only" ?disabled=${!touchReady}>YubiKey touch</option>
+            <option value="either" ?disabled=${!touchReady}>6-digit code or YubiKey touch</option>
+            <option value="both" ?disabled=${!touchReady}>6-digit code and YubiKey touch</option>
+          </select>
+        </label>
+        <label class="settings-row">
+          <span>
+            Hardening
+            <span class="muted" style="display:block;font-size:11.5px;"
+              >Enforced refuses a 6-digit code that was already used, and locks code entry for 5
+              minutes after 5 wrong codes, doubling up to 1 hour. The sign-in page can only say
+              that the code is invalid. Partial raises detections and blocks nothing.</span
+            >
+          </span>
+          <select
+            .value=${s.mfa_hardening}
+            @change=${(e: Event) =>
+              this._update("mfa_hardening", (e.target as HTMLSelectElement).value as HaSocSettings["mfa_hardening"])}
+          >
+            <option value="off">Off</option>
+            <option value="partial">Partial: report only</option>
+            <option value="enforced">Enforced</option>
+          </select>
+        </label>
+        <h4 style="margin:16px 0 4px;">YubiCloud</h4>
+        <p class="muted" style="font-size:12.5px;margin-top:0;">
+          Yubico's online service checks touch codes. Each sign-in with a key sends it the
+          one-time touch code and nothing about the user. Get a client ID and API key at
+          <code>upgrade.yubico.com/getapikey</code>. If the service cannot be reached, the 6-digit
+          code alone is accepted and a detection is raised. To change saved credentials, first set
+          the sign-in method to 6-digit code.
+        </p>
+        <label class="settings-row">
+          <span>Client ID</span>
+          <input
+            type="text"
+            inputmode="numeric"
+            placeholder="unset"
+            .value=${s.yubico_client_id ?? ""}
+            @change=${(e: Event) =>
+              this._update("yubico_client_id", (e.target as HTMLInputElement).value.trim() || null)}
+          />
+        </label>
+        ${this._renderSecretField("API key", "yubico_api_key", !!s.yubico_api_key_set)}
+        ${this._saveError && this._saveErrorKey && MFA_SIGN_IN_KEYS.has(this._saveErrorKey)
+          ? html`<div role="alert" style="color:var(--error-color,#db4437);font-size:12.5px;margin:8px 0;">
+              ${this._saveError}
+            </div>`
+          : ""}
+        ${this._renderTestConnection("yubicloud")}
+      </details>
     `;
   }
 
@@ -871,23 +966,58 @@ export class HaSocSettingsView extends LitElement {
       </details>
 
       <details class="card" ?open=${this._isOpen("mfa-policy")} @toggle=${(e: Event) => this._onToggle("mfa-policy", e)}>
-        <summary class="card-summary"><h3>MFA Non-Compliance Policy</h3></summary>
+        <summary class="card-summary"><h3>MFA Policy</h3></summary>
         <p class="muted" style="margin-top:-8px;font-size:12.5px;">
-          Home Assistant core has no hook to <em>require</em> a second factor at login —
-          this can only ever <span class="tag cosmetic">audit</span> that gap, or take the
-          one real action core does expose:
-          <span class="tag enforced">enforced</span> deactivating an admin account that
-          stays out of compliance past the grace period below. The account owner is never
-          evaluated or deactivated by this policy.
+          Home Assistant cannot <em>require</em> a second factor at sign-in. HA SOC can
+          <span class="tag cosmetic">report</span> accounts without one, or
+          <span class="tag enforced">deactivate</span> them after a grace period. The owner
+          account is reported too, but never deactivated.
         </p>
         <label class="settings-row">
-          <span>Policy for admins without MFA enabled</span>
+          <span>Accounts the policy covers</span>
+          <select
+            .value=${s.mfa_policy_scope}
+            @change=${(e: Event) =>
+              this._update("mfa_policy_scope", (e.target as HTMLSelectElement).value as HaSocSettings["mfa_policy_scope"])}
+          >
+            <option value="admins">Administrators</option>
+            <option value="all_users">All users</option>
+          </select>
+        </label>
+        <label class="settings-row">
+          <span>
+            Exempt local-only accounts
+            <span class="muted" style="display:block;font-size:11.5px;"
+              >Does not cover administrators. Set an override for a single account in Users.</span
+            >
+          </span>
+          <input
+            type="checkbox"
+            .checked=${s.mfa_exempt_local_only}
+            @change=${(e: Event) => this._update("mfa_exempt_local_only", (e.target as HTMLInputElement).checked)}
+          />
+        </label>
+        <label class="settings-row">
+          <span>
+            Exempt deactivated accounts
+            <span class="muted" style="display:block;font-size:11.5px;"
+              >Turn off to have them reported before anyone reactivates them.</span
+            >
+          </span>
+          <input
+            type="checkbox"
+            .checked=${s.mfa_exempt_deactivated}
+            @change=${(e: Event) => this._update("mfa_exempt_deactivated", (e.target as HTMLInputElement).checked)}
+          />
+        </label>
+        <label class="settings-row">
+          <span>When a covered account has no MFA</span>
           <select
             .value=${s.mfa_policy}
             @change=${(e: Event) =>
               this._update("mfa_policy", (e.target as HTMLSelectElement).value as HaSocSettings["mfa_policy"])}
           >
-            <option value="audit_only">Audit only — flag via Repairs, never act</option>
+            <option value="audit_only">Report in Repairs only</option>
             <option value="auto_deactivate">Deactivate after grace period</option>
           </select>
         </label>
@@ -904,6 +1034,8 @@ export class HaSocSettingsView extends LitElement {
           />
         </label>
       </details>
+
+      ${this._renderMfaSignInCard(s)}
 
       <details class="card" ?open=${this._isOpen("vulnerability-scanning")} @toggle=${(e: Event) => this._onToggle("vulnerability-scanning", e)}>
         <summary class="card-summary"><h3>Device Vulnerability Scanning</h3></summary>

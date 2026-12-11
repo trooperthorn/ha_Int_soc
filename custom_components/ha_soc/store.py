@@ -27,8 +27,13 @@ from .const import (
     DEFAULT_DASHBOARD_EDIT_ENABLED,
     DEFAULT_EXTERNAL_CONNECTIONS_ENABLED,
     DEFAULT_HYGIENE_SCAN_YAML_DASHBOARDS,
+    DEFAULT_MFA_EXEMPT_DEACTIVATED,
+    DEFAULT_MFA_EXEMPT_LOCAL_ONLY,
     DEFAULT_MFA_GRACE_PERIOD_DAYS,
+    DEFAULT_MFA_HARDENING,
+    DEFAULT_MFA_METHOD,
     DEFAULT_MFA_POLICY,
+    DEFAULT_MFA_SCOPE,
     DEFAULT_NETSCAN_ENABLED,
     DEFAULT_NETSCAN_MAX_CONCURRENCY,
     DEFAULT_NETSCAN_PORT_LIST,
@@ -117,6 +122,13 @@ class SettingsData(TypedDict):
     access_level: str
     mfa_policy: str
     mfa_grace_period_days: int
+    mfa_policy_scope: str
+    mfa_exempt_local_only: bool
+    mfa_exempt_deactivated: bool
+    mfa_method: str
+    mfa_hardening: str
+    # Not a credential on its own; the matching API key lives in the secret store.
+    yubico_client_id: str | None
     # domain -> included in Security Integrations Health; a missing domain means enabled.
     security_sources_enabled: dict[str, bool]
     # Empty host means "not configured"; API keys live in the secret store.
@@ -181,6 +193,10 @@ class StoreData(TypedDict):
     integration_health: dict[str, dict[str, Any]]
     # user_id -> ISO timestamp MFA non-compliance was first observed; cleared on compliance
     mfa_grace_started: dict[str, str]
+    # user_id -> "exempt" | "required"; honoured only while local-only or deactivated
+    mfa_overrides: dict[str, str]
+    # YubiKey public ID -> {user_id, label, added_at, last_used_at}
+    mfa_touch_keys: dict[str, dict[str, Any]]
     # latest result from the HA SOC Probe add-on; None until it has reported once
     host_probe: dict[str, Any] | None
     # vid:pid:serial_number -> {ignored_at, ignored_by, raw_name} (see peripherals.py)
@@ -258,6 +274,12 @@ def default_store_data() -> StoreData:
             access_level=DEFAULT_ACCESS_LEVEL,
             mfa_policy=DEFAULT_MFA_POLICY,
             mfa_grace_period_days=DEFAULT_MFA_GRACE_PERIOD_DAYS,
+            mfa_policy_scope=DEFAULT_MFA_SCOPE,
+            mfa_exempt_local_only=DEFAULT_MFA_EXEMPT_LOCAL_ONLY,
+            mfa_exempt_deactivated=DEFAULT_MFA_EXEMPT_DEACTIVATED,
+            mfa_method=DEFAULT_MFA_METHOD,
+            mfa_hardening=DEFAULT_MFA_HARDENING,
+            yubico_client_id=None,
             security_sources_enabled=dict(DEFAULT_SECURITY_SOURCES_ENABLED),
             unifi_network_host=None,
             unifi_network_write_enabled=DEFAULT_UNIFI_NETWORK_WRITE_ENABLED,
@@ -297,6 +319,8 @@ def default_store_data() -> StoreData:
         detections_meta={},
         integration_health={},
         mfa_grace_started={},
+        mfa_overrides={},
+        mfa_touch_keys={},
         host_probe=None,
         peripheral_ignored={},
         network_suggestions={},
@@ -639,7 +663,55 @@ class HaSocData:
         self.data["permissions_matrix"].pop(user_id, None)
         self.data["user_baselines"].pop(user_id, None)
         self.data["mfa_grace_started"].pop(user_id, None)
+        self.data["mfa_overrides"].pop(user_id, None)
         self.data["panel_layout"].pop(user_id, None)
+        self.async_remove_mfa_keys(user_id)
+        self.async_schedule_save()
+
+    def mfa_keys_for(self, user_id: str) -> dict[str, dict[str, Any]]:
+        """This user's YubiKeys: public ID -> record."""
+        return {
+            public_id: key
+            for public_id, key in self.data["mfa_touch_keys"].items()
+            if key.get("user_id") == user_id
+        }
+
+    def async_add_mfa_key(self, public_id: str, user_id: str, label: str, at: str) -> None:
+        self.data["mfa_touch_keys"][public_id] = {
+            "user_id": user_id,
+            "label": label,
+            "added_at": at,
+            "last_used_at": None,
+        }
+        self.async_schedule_save()
+
+    def async_touch_mfa_key(self, public_id: str, at: str) -> None:
+        """Record a successful sign-in with this key."""
+        if (key := self.data["mfa_touch_keys"].get(public_id)) is not None:
+            key["last_used_at"] = at
+            self.async_schedule_save()
+
+    def async_remove_mfa_keys(self, user_id: str, public_id: str | None = None) -> int:
+        """Remove one of a user's keys, or all of them. Returns how many were removed."""
+        doomed = [
+            key_id for key_id in self.mfa_keys_for(user_id) if public_id in (None, key_id)
+        ]
+        for key_id in doomed:
+            del self.data["mfa_touch_keys"][key_id]
+        if doomed:
+            self.async_schedule_save()
+        return len(doomed)
+
+    def async_reset_mfa_grace(self) -> None:
+        """Start every grace period again on the next policy pass."""
+        self.data["mfa_grace_started"].clear()
+        self.async_schedule_save()
+
+    def async_set_mfa_override(self, user_id: str, override: str | None) -> None:
+        if override is None:
+            self.data["mfa_overrides"].pop(user_id, None)
+        else:
+            self.data["mfa_overrides"][user_id] = override
         self.async_schedule_save()
 
     def get_user_panel_layout(self, user_id: str, view_id: str) -> dict[str, Any]:

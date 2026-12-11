@@ -31,6 +31,7 @@ from .detections import (
     RULE_TOKEN_MINTING_ANOMALY,
     thresholds,
 )
+from .mfa_policy import STATE_MISSING, STATE_OUT_OF_SCOPE, mfa_state
 from .store import HaSocData
 
 if TYPE_CHECKING:
@@ -249,21 +250,26 @@ class RiskEngine:
         factors: list[dict[str, Any]] = []
 
         is_admin = bool(user.get("is_admin"))
-        mfa_enabled = bool(user.get("mfa_enabled"))
-        if is_admin and not mfa_enabled:
+        policy_state = mfa_state(self.store, user)
+        lacking = (
+            "has no YubiKey enrolled, which the sign-in method requires"
+            if user.get("mfa_enabled")
+            else "has no MFA module enabled"
+        )
+        if is_admin and policy_state == STATE_MISSING:
             factors.append(
                 {
                     "name": "admin_without_mfa",
                     "points": ADMIN_WITHOUT_MFA_POINTS,
-                    "detail": "Administrator account has no MFA module enabled",
+                    "detail": f"Administrator account {lacking}",
                 }
             )
-        elif not is_admin and not mfa_enabled:
+        elif not is_admin and policy_state in (STATE_MISSING, STATE_OUT_OF_SCOPE):
             factors.append(
                 {
                     "name": "non_admin_without_mfa",
                     "points": NON_ADMIN_WITHOUT_MFA_POINTS,
-                    "detail": "Account has no MFA module enabled",
+                    "detail": f"Account {lacking}",
                 }
             )
 
