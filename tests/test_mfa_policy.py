@@ -13,11 +13,18 @@ import pytest
 from pytest_homeassistant.common import MockUser
 
 from homeassistant.core import HomeAssistant
+import homeassistant.helpers.issue_registry as ir
 import homeassistant.util.dt as dt_util
 
 from custom_components.ha_soc.audit import AuditLog
 from custom_components.ha_soc.const import MFA_POLICY_AUDIT_ONLY, MFA_POLICY_AUTO_DEACTIVATE
-from custom_components.ha_soc.mfa_policy import async_enforce_mfa_policy
+from custom_components.ha_soc.mfa_policy import (
+    async_enforce_mfa_policy,
+    mfa_state,
+    restarts_grace,
+)
+from custom_components.ha_soc.repairs import async_sync_mfa_issues
+from custom_components.ha_soc.risk import RiskEngine
 from custom_components.ha_soc.store import HaSocData
 from custom_components.ha_soc.users import UsersManager
 
@@ -174,3 +181,179 @@ async def test_restored_compliance_clears_the_grace_clock(
 
     assert deactivated == []
     assert hass_admin_user.id not in store.data["mfa_grace_started"]
+
+
+# States, scope, exemptions and overrides
+
+
+def _account(**fields) -> dict:
+    return {
+        "id": "u1",
+        "name": "Alex",
+        "is_owner": False,
+        "is_admin": False,
+        "is_active": True,
+        "local_only": False,
+        "mfa_enabled": False,
+        "mfa_assessable": True,
+        **fields,
+    }
+
+
+ADMIN = {"is_admin": True}
+LOCAL = {"local_only": True}
+INACTIVE = {"is_active": False}
+OWNER = {"is_owner": True, "is_admin": True}
+
+
+@pytest.mark.parametrize(
+    ("fields", "settings", "override", "expected"),
+    [
+        # Defaults match the behavior before scopes existed.
+        (ADMIN, {}, None, "missing"),
+        ({}, {}, None, "out_of_scope"),
+        (ADMIN | INACTIVE, {}, None, "exempt"),
+        (ADMIN | {"mfa_enabled": True}, {}, None, "enrolled"),
+        (ADMIN | {"mfa_assessable": False}, {}, None, "not_assessable"),
+        # Scope
+        ({}, {"mfa_policy_scope": "all_users"}, None, "missing"),
+        (LOCAL, {"mfa_policy_scope": "all_users"}, None, "missing"),
+        # Switches
+        (LOCAL, {"mfa_policy_scope": "all_users", "mfa_exempt_local_only": True}, None, "exempt"),
+        (ADMIN | LOCAL, {"mfa_exempt_local_only": True}, None, "missing"),
+        (ADMIN | INACTIVE, {"mfa_exempt_deactivated": False}, None, "missing"),
+        # Overrides beat the switches and the scope
+        (ADMIN | LOCAL, {}, "exempt", "exempt"),
+        (LOCAL, {"mfa_exempt_local_only": True}, "required", "missing"),
+        (ADMIN | INACTIVE, {}, "required", "missing"),
+        (ADMIN | INACTIVE, {"mfa_exempt_deactivated": False}, "exempt", "exempt"),
+        # and lapse once the account is neither local-only nor deactivated
+        (ADMIN, {}, "exempt", "missing"),
+        # The owner is never exempt
+        (OWNER, {}, None, "missing"),
+        (OWNER | LOCAL, {"mfa_exempt_local_only": True}, "exempt", "missing"),
+    ],
+)
+async def test_mfa_state(
+    store: HaSocData, fields: dict, settings: dict, override: str | None, expected: str
+) -> None:
+    store.async_update_settings(**settings)
+    store.async_set_mfa_override("u1", override)
+    assert mfa_state(store, _account(**fields)) == expected
+
+
+@pytest.mark.parametrize(
+    ("method", "with_key", "expected"),
+    [
+        ("totp_only", False, "enrolled"),
+        ("either", False, "enrolled"),
+        ("touch_only", False, "missing"),
+        ("both", False, "missing"),
+        ("touch_only", True, "enrolled"),
+        ("both", True, "enrolled"),
+    ],
+)
+async def test_a_method_that_needs_a_key_needs_one_enrolled(
+    store: HaSocData, method: str, with_key: bool, expected: str
+) -> None:
+    store.async_update_settings(mfa_method=method)
+    if with_key:
+        store.async_add_mfa_key("cccccccccccc", "u1", "Key", "2026-12-11")
+    assert mfa_state(store, _account(is_admin=True, mfa_enabled=True)) == expected
+    assert mfa_state(store, _account(is_admin=True, mfa_enabled=False)) == "missing"
+
+
+async def test_all_users_scope_deactivates_a_non_admin(
+    hass: HomeAssistant, store: HaSocData, users_manager: UsersManager, audit: AuditLog
+) -> None:
+    user = MockUser(name="Family").add_to_hass(hass)
+    long_ago = (dt_util.utcnow() - timedelta(days=15)).isoformat()
+    store.async_update_settings(mfa_policy=MFA_POLICY_AUTO_DEACTIVATE)
+    store.data["mfa_grace_started"][user.id] = long_ago
+    record = await _user_record(users_manager, user.id)
+    assert await async_enforce_mfa_policy(store, users_manager, audit, [record]) == []
+    assert user.id not in store.data["mfa_grace_started"]
+
+    store.async_update_settings(mfa_policy_scope="all_users")
+    store.data["mfa_grace_started"][user.id] = long_ago
+    assert await async_enforce_mfa_policy(store, users_manager, audit, [record]) == [user.id]
+    assert user.is_active is False
+
+
+async def test_no_grace_period_runs_for_a_deactivated_account(
+    store: HaSocData, users_manager: UsersManager, audit: AuditLog
+) -> None:
+    store.async_update_settings(mfa_exempt_deactivated=False)
+    await async_enforce_mfa_policy(
+        store, users_manager, audit, [_account(is_admin=True, is_active=False)]
+    )
+    assert store.data["mfa_grace_started"] == {}
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "expected"),
+    [
+        ({"mfa_policy": "audit_only"}, {"mfa_policy": "auto_deactivate"}, True),
+        ({"mfa_policy": "auto_deactivate"}, {"mfa_policy": "auto_deactivate"}, False),
+        ({"mfa_policy": "auto_deactivate"}, {"mfa_policy": "audit_only"}, False),
+        ({"mfa_policy_scope": "admins"}, {"mfa_policy_scope": "all_users"}, True),
+        ({"mfa_policy_scope": "all_users"}, {"mfa_policy_scope": "admins"}, False),
+        ({"mfa_method": "either"}, {"mfa_method": "both"}, True),
+        ({"mfa_method": "touch_only"}, {"mfa_method": "both"}, False),
+    ],
+)
+def test_restarts_grace(before: dict, after: dict, expected: bool) -> None:
+    assert restarts_grace(before, after) is expected
+
+
+async def test_repairs_risk_and_grace_agree(
+    hass: HomeAssistant, store: HaSocData, users_manager: UsersManager, audit: AuditLog
+) -> None:
+    """Every consumer reads the same state, for admins and for non-admins in scope."""
+    store.async_update_settings(mfa_policy_scope="all_users")
+    users = [
+        _account(id="admin", is_admin=True),
+        _account(id="family"),
+        _account(id="tablet", local_only=True),
+        _account(id="enrolled", mfa_enabled=True),
+    ]
+    store.async_set_mfa_override("tablet", "exempt")
+    missing = {"admin", "family"}
+
+    await async_sync_mfa_issues(hass, store, users)
+    issues = {
+        issue.issue_id.removeprefix("admin_without_mfa_"): issue.translation_key
+        for issue in ir.async_get(hass).issues.values()
+        if issue.issue_id.startswith("admin_without_mfa_")
+    }
+    assert issues == {"admin": "admin_without_mfa", "family": "user_without_mfa"}
+
+    risk = RiskEngine(hass, store, users=users_manager)
+    flagged = {
+        user["id"]
+        for user in users
+        if any(
+            "without_mfa" in factor["name"]
+            for factor in risk._compute_user_risk(user, [], dt_util.utcnow())["factors"]
+        )
+    }
+    assert flagged == missing
+
+    await async_enforce_mfa_policy(store, users_manager, audit, users)
+    assert set(store.data["mfa_grace_started"]) == missing
+
+    store.async_set_mfa_override("tablet", None)
+    store.async_update_settings(mfa_policy_scope="admins")
+    await async_sync_mfa_issues(hass, store, users)
+    assert [issue.issue_id for issue in ir.async_get(hass).issues.values()] == [
+        "admin_without_mfa_admin"
+    ]
+
+
+async def test_purging_a_user_removes_keys_and_override(store: HaSocData) -> None:
+    store.async_add_mfa_key("cccccccccccc", "u1", "Key", "2026-12-11")
+    store.async_add_mfa_key("cccccccccccb", "u2", "Key", "2026-12-11")
+    store.async_set_mfa_override("u1", "exempt")
+    store.async_purge_user("u1")
+    assert set(store.data["mfa_touch_keys"]) == {"cccccccccccb"}
+    assert store.data["mfa_overrides"] == {}

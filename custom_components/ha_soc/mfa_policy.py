@@ -9,21 +9,98 @@ from typing import Any
 import homeassistant.util.dt as dt_util
 
 from .audit import AuditLog
-from .const import MFA_POLICY_AUTO_DEACTIVATE
+from .const import (
+    CONF_MFA_EXEMPT_DEACTIVATED,
+    CONF_MFA_EXEMPT_LOCAL_ONLY,
+    CONF_MFA_METHOD,
+    CONF_MFA_POLICY,
+    CONF_MFA_SCOPE,
+    DEFAULT_MFA_EXEMPT_DEACTIVATED,
+    DEFAULT_MFA_EXEMPT_LOCAL_ONLY,
+    DEFAULT_MFA_METHOD,
+    DEFAULT_MFA_SCOPE,
+    MFA_METHODS_NEEDING_KEY,
+    MFA_OVERRIDE_EXEMPT,
+    MFA_OVERRIDE_REQUIRED,
+    MFA_POLICY_AUTO_DEACTIVATE,
+    MFA_SCOPE_ADMINS,
+    MFA_SCOPE_ALL_USERS,
+)
 from .store import HaSocData
 from .users import UsersManager
 
 _LOGGER = logging.getLogger(__name__)
 
 
-def _is_noncompliant(user: dict[str, Any]) -> bool:
+STATE_ENROLLED = "enrolled"
+STATE_MISSING = "missing"
+STATE_EXEMPT = "exempt"
+STATE_NOT_ASSESSABLE = "not_assessable"
+STATE_OUT_OF_SCOPE = "out_of_scope"
+
+
+def override_allowed(user: dict[str, Any]) -> bool:
+    """Per-account overrides exist only for local-only and deactivated accounts."""
+    return not user.get("is_owner") and bool(
+        user.get("local_only") or not user.get("is_active")
+    )
+
+
+def mfa_state(store: HaSocData, user: dict[str, Any]) -> str:
+    """Where one account stands against the MFA policy.
+
+    The single source for Repairs, risk scoring, the dashboard, the Users table
+    and enforcement. Rules in docs/security.md, "MFA policy".
+    """
+    settings = store.settings
+    needs_key = settings.get(CONF_MFA_METHOD, DEFAULT_MFA_METHOD) in MFA_METHODS_NEEDING_KEY
+    if user.get("mfa_enabled") and (not needs_key or store.mfa_keys_for(user["id"])):
+        return STATE_ENROLLED
     # Defaults True: a record predating mfa_assessable must not be exempted.
+    if not user.get("mfa_assessable", True):
+        return STATE_NOT_ASSESSABLE
+    if user.get("is_owner"):
+        return STATE_MISSING
+
+    if override_allowed(user):
+        override = store.data["mfa_overrides"].get(user["id"])
+        if override == MFA_OVERRIDE_EXEMPT:
+            return STATE_EXEMPT
+        if override == MFA_OVERRIDE_REQUIRED:
+            return STATE_MISSING
+    if not user.get("is_active") and settings.get(
+        CONF_MFA_EXEMPT_DEACTIVATED, DEFAULT_MFA_EXEMPT_DEACTIVATED
+    ):
+        return STATE_EXEMPT
+    if not user.get("is_admin"):
+        if user.get("local_only") and settings.get(
+            CONF_MFA_EXEMPT_LOCAL_ONLY, DEFAULT_MFA_EXEMPT_LOCAL_ONLY
+        ):
+            return STATE_EXEMPT
+        if settings.get(CONF_MFA_SCOPE, DEFAULT_MFA_SCOPE) == MFA_SCOPE_ADMINS:
+            return STATE_OUT_OF_SCOPE
+    return STATE_MISSING
+
+
+def restarts_grace(before: dict[str, Any], after: dict[str, Any]) -> bool:
+    """True when a settings change makes the policy stricter, so clocks start again."""
+
+    def became(key: str, matches) -> bool:
+        return matches(after.get(key)) and not matches(before.get(key))
+
+    return (
+        became(CONF_MFA_POLICY, lambda value: value == MFA_POLICY_AUTO_DEACTIVATE)
+        or became(CONF_MFA_SCOPE, lambda value: value == MFA_SCOPE_ALL_USERS)
+        or became(CONF_MFA_METHOD, lambda value: value in MFA_METHODS_NEEDING_KEY)
+    )
+
+
+def _is_noncompliant(store: HaSocData, user: dict[str, Any]) -> bool:
+    """Whether the grace period runs: never for the owner or a deactivated account."""
     return bool(
-        user.get("is_admin")
-        and not user.get("is_owner")
+        not user.get("is_owner")
         and user.get("is_active")
-        and not user.get("mfa_enabled")
-        and user.get("mfa_assessable", True)
+        and mfa_state(store, user) == STATE_MISSING
     )
 
 
@@ -42,7 +119,7 @@ async def async_enforce_mfa_policy(
     grace_started = store.data["mfa_grace_started"]
     now = dt_util.utcnow()
 
-    noncompliant_ids = {user["id"] for user in users if _is_noncompliant(user)}
+    noncompliant_ids = {user["id"] for user in users if _is_noncompliant(store, user)}
 
     changed = False
     for user_id in noncompliant_ids:

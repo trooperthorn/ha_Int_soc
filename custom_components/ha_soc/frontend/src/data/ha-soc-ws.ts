@@ -12,6 +12,12 @@ export interface HaSocUser {
   local_only: boolean;
   groups: string[];
   mfa_enabled: boolean;
+  mfa_modules: string[];
+  // Where the account stands against the MFA policy; see docs/security.md.
+  mfa_state: MfaState;
+  mfa_key_count: number;
+  mfa_override: MfaOverride | null;
+  mfa_locked_seconds: number;
   last_login_at: string | null;
   last_login_ip: string | null;
   llat_count: number;
@@ -89,7 +95,7 @@ export interface DashboardSummary {
   total_users_count: number;
   critical_high_vuln_count: number;
   risk_band_counts: Record<string, number>;
-  mfa_counts: { enabled: number; disabled: number };
+  mfa_counts: { enabled: number; disabled: number; exempt: number };
   detection_severity_counts: Record<string, number>;
   entity_state_counts: { unavailable: number; unknown: number; total: number };
 }
@@ -459,6 +465,11 @@ export interface SyslogReceiverEntriesResult {
 // Mirrors store.py's SettingsData exactly; the same object backs the native options-flow dialog.
 export type AccessLevel = "owner_only" | "owner_and_admins";
 export type MfaPolicy = "audit_only" | "auto_deactivate";
+export type MfaScope = "admins" | "all_users";
+export type MfaMethod = "totp_only" | "touch_only" | "either" | "both";
+export type MfaHardening = "off" | "partial" | "enforced";
+export type MfaState = "enrolled" | "missing" | "exempt" | "not_assessable" | "out_of_scope";
+export type MfaOverride = "exempt" | "required";
 export type SyslogTransport = "disabled" | "udp" | "tcp" | "tls";
 export type SyslogPayloadFormat = "rfc5424_json" | "cef" | "raw_json";
 
@@ -529,6 +540,15 @@ export interface HaSocSettings {
   access_level: AccessLevel;
   mfa_policy: MfaPolicy;
   mfa_grace_period_days: number;
+  mfa_policy_scope: MfaScope;
+  mfa_exempt_local_only: boolean;
+  mfa_exempt_deactivated: boolean;
+  mfa_method: MfaMethod;
+  mfa_hardening: MfaHardening;
+  // YubiCloud credentials; the API key is a masked secret like nvd/github above.
+  yubico_client_id: string | null;
+  yubico_api_key?: string | null;
+  yubico_api_key_set?: boolean;
   security_sources_enabled: Record<string, boolean>;
   // UniFi Network / Protect connections; the API keys are masked secrets like nvd/github above.
   unifi_network_host: string | null;
@@ -1448,6 +1468,66 @@ export const setPassword = (
     revoke_sessions: revokeSessions,
   });
 
+export const resetMfa = (hass: HomeAssistant, userId: string, revokeSessions: boolean) =>
+  ws<{ modules: string[]; keys_removed: number; sessions_revoked: number }>(hass, {
+    type: "ha_soc/users/reset_mfa",
+    user_id: userId,
+    revoke_sessions: revokeSessions,
+  });
+
+export const setMfaOverride = (hass: HomeAssistant, userId: string, override: MfaOverride | null) =>
+  ws<{ ok: boolean }>(hass, {
+    type: "ha_soc/users/set_mfa_override",
+    user_id: userId,
+    override: override,
+  });
+
+export interface MfaKey {
+  public_id: string;
+  label: string;
+  added_at: string;
+  last_used_at: string | null;
+}
+
+export interface MfaKeys {
+  user_id: string;
+  keys: MfaKey[];
+  method: MfaMethod;
+  guard_available: boolean;
+  yubicloud_configured: boolean;
+}
+
+// Without a user id these act on the signed-in user; another user's id is owner-only.
+const forUser = (userId?: string) => (userId ? { user_id: userId } : {});
+
+export const fetchMfaKeys = (hass: HomeAssistant, userId?: string) =>
+  ws<MfaKeys>(hass, { type: "ha_soc/mfa/keys/list", ...forUser(userId) });
+
+export const addMfaKey = (hass: HomeAssistant, otp: string, label: string, userId?: string) =>
+  ws<MfaKeys>(hass, { type: "ha_soc/mfa/keys/add", otp: otp, label: label, ...forUser(userId) });
+
+export const removeMfaKey = (hass: HomeAssistant, publicId: string, userId?: string) =>
+  ws<MfaKeys>(hass, { type: "ha_soc/mfa/keys/remove", public_id: publicId, ...forUser(userId) });
+
+// Core's own enrollment commands, not ha_soc/*.
+export interface MfaSetupStep {
+  type: "form" | "create_entry" | "abort";
+  flow_id: string;
+  errors?: Record<string, string> | null;
+  description_placeholders?: Record<string, string> | null;
+}
+
+export const fetchOwnMfaModules = (hass: HomeAssistant) =>
+  hass
+    .callWS<{ mfa_modules: { id: string; name: string; enabled: boolean }[] }>({ type: "auth/current_user" })
+    .then((user) => user.mfa_modules);
+
+export const startMfaSetup = (hass: HomeAssistant, moduleId: string) =>
+  hass.callWS<MfaSetupStep>({ type: "auth/setup_mfa", mfa_module_id: moduleId });
+
+export const answerMfaSetup = (hass: HomeAssistant, flowId: string, code: string) =>
+  hass.callWS<MfaSetupStep>({ type: "auth/setup_mfa", flow_id: flowId, user_input: { code } });
+
 export const fetchLiveSessions = (hass: HomeAssistant) =>
   ws<{ sessions: Record<string, unknown>[] }>(hass, { type: "ha_soc/sessions/list" }).then(
     (r) => r.sessions
@@ -1786,6 +1866,9 @@ export const testPiholeConnection = (hass: HomeAssistant) =>
 
 export const testTechnitiumConnection = (hass: HomeAssistant) =>
   ws<ConnectionTestResult>(hass, { type: "ha_soc/technitium/test_connection" });
+
+export const testYubicloudConnection = (hass: HomeAssistant) =>
+  ws<ConnectionTestResult>(hass, { type: "ha_soc/mfa/test_yubicloud" });
 
 export interface ProbeRestartResult {
   ok: boolean;
