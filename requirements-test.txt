@@ -1,5 +1,5 @@
-pytest-homeassistant==2026.12.0
-home-assistant-frontend==20261125.4
+pytest-homeassistant==2026.12.1
+home-assistant-frontend==20261125.5
 # Core's hassio component imports it and the harness does not install it; the pin
 # equals the line in that core's package_constraints.txt.
 aiohasupervisor==0.11.0
