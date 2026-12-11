@@ -92,7 +92,15 @@
   "issues": {
     "admin_without_mfa": {
       "title": "Admin account without multi-factor authentication",
-      "description": "The admin account \"{user_name}\" has no MFA module enrolled. An admin credential with no second factor is a full-takeover risk from a single leaked password. Enroll MFA for this user in Settings > People, or acknowledge this risk in the HA SOC Users view."
+      "description": "The admin account \"{user_name}\" has no MFA module enrolled. An admin credential with no second factor is a full-takeover risk from a single leaked password. Ask them to enroll an authenticator app in their own profile, under Profile > Security > Multi-factor authentication modules, or review the account in the HA SOC Users view."
+    },
+    "user_without_mfa": {
+      "title": "Account without multi-factor authentication",
+      "description": "The account \"{user_name}\" has no MFA module enrolled, and the HA SOC MFA policy covers all users. Ask them to enroll an authenticator app in their own profile, under Profile > Security > Multi-factor authentication modules, or review the account in the HA SOC Users view."
+    },
+    "user_without_touch_key": {
+      "title": "Account without a YubiKey",
+      "description": "The account \"{user_name}\" has an authenticator app but no YubiKey, and the HA SOC sign-in method requires one. The account signs in with the authenticator app alone until a key is added in the HA SOC Users view."
     },
     "trusted_networks_permissive": {
       "title": "Trusted Networks auth provider is permissively configured",

@@ -8,3 +8,7 @@ aiousbwatcher==1.1.2
 # (core depends on asyncssh, so hassfest refuses an exact pin); the tests pin the floor.
 asyncssh==2.24.2
 serialx==1.15.1
+# Core installs these on demand for its TOTP module, and the MFA tests drive the
+# real module; the pins equal REQUIREMENTS in homeassistant/auth/mfa_modules/totp.py.
+pyotp==2.10.0
+PyQRCode==1.2.1

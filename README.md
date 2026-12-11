@@ -61,6 +61,11 @@ URL a parser actually needs stays visible.
 - **Users & Access**: every user, their real last-login (from refresh-token
   activity, since Home Assistant fires no login event), MFA status, and
   session/token management including revocation.
+- **Multi-factor sign-in**: enroll Home Assistant's own authenticator app
+  from the panel, add YubiKeys, and choose what a sign-in needs: the 6-digit
+  code, a YubiKey touch, either one, or both. Optional hardening blocks code
+  reuse and locks code entry after repeated wrong codes. The owner can reset
+  another account's MFA when a phone or key is lost. Off until you turn it on.
 - **Audit Log**: a tamper-evident (hash-chained), rotating record of
   service calls, user/dashboard changes, registry and config-entry
   changes, best-effort login signals, and HA SOC's own actions,
@@ -506,7 +511,9 @@ custom_components/ha_soc/
 ├── vulns.py  - device inventory, firmware currency, NVD correlation
 ├── scanner.py  - static analysis of installed integrations' source
 ├── risk.py / detections.py  - risk scoring engine, 12-rule detection catalog
-├── mfa_policy.py  - audit-only/auto-deactivate enforcement for admins without MFA
+├── mfa_policy.py  - where each account stands against the MFA policy; report or deactivate
+├── mfa_guard.py  - sign-in methods, code reuse protection and lockout around core's TOTP check
+├── yubico_otp.py  - YubiCloud client for YubiKey touch codes
 ├── probe.py  - optional HA SOC Probe add-on detection + result ingestion
 ├── peripherals.py  - USB/serial device visibility (Local Peripherals tab)
 ├── entity_remap.py  - find/fix broken entity_id references (Entity ReMap tab)
@@ -580,14 +587,19 @@ Samba shares of the config directory.
 ## Honesty, briefly
 
 - MFA can be **audited** always, and **enforced** only in the one way Home
-  Assistant core actually allows: deactivating an admin account that stays
+  Assistant core actually allows: deactivating an account that stays
   out of compliance past a configurable grace period (`auto_deactivate`
-  policy, off by default). There is still no hook to require a second
-  factor at login itself. The policy assesses Home Assistant's own MFA
+  policy, off by default; administrators only unless you widen it to all
+  users, and never the owner). There is still no hook to require a user to
+  enroll a second factor. The policy assesses Home Assistant's own MFA
   modules only: a user whose every credential comes from an external
   provider (an SSO proxy, trusted networks) is exempt from
   `auto_deactivate` and reported as **MFA not assessable**; an install
   authenticating externally should keep `audit_only`.
+- YubiKey touch codes, code reuse protection and the lockout exist only while
+  HA SOC is running. Between Home Assistant's start and HA SOC's, or if HA SOC
+  fails or is removed, the authenticator app's 6-digit code alone is accepted.
+  A sign-in never falls back to the password alone.
 - Dashboard/view visibility is **cosmetic**, the real access-control
   boundary is a user's admin/non-admin group, nothing finer exists.
 - Failed-login telemetry is **IP-only**, Home Assistant never logs an

@@ -22,6 +22,8 @@ except ImportError:  # pragma: no cover - older/newer core layout fallback
         TOKEN_TYPE_LONG_LIVED_ACCESS_TOKEN = "long_lived_access_token"
 
 from .const import DOMAIN
+from .mfa_policy import STATE_MISSING, mfa_state
+from .store import HaSocData
 
 _ADMIN_MFA_PREFIX = "admin_without_mfa_"
 _VULN_PREFIX = "device_vulnerability_"
@@ -97,7 +99,10 @@ def async_sync_tls_verify_issue(hass: HomeAssistant, settings: Mapping[str, Any]
     )
 
 
-async def async_sync_admin_mfa_issues(hass: HomeAssistant, users: list[dict]) -> None:
+async def async_sync_mfa_issues(
+    hass: HomeAssistant, store: HaSocData, users: list[dict]
+) -> None:
+    """Raise a Repairs issue for each account the MFA policy covers that lacks MFA."""
     registry = ir.async_get(hass)
     current_ids = {
         issue.issue_id
@@ -107,17 +112,23 @@ async def async_sync_admin_mfa_issues(hass: HomeAssistant, users: list[dict]) ->
     still_open: set[str] = set()
 
     for user in users:
-        if not (user.get("is_admin") and user.get("is_active") and not user.get("mfa_enabled")):
+        if mfa_state(store, user) != STATE_MISSING:
             continue
         issue_id = f"{_ADMIN_MFA_PREFIX}{user['id']}"
         still_open.add(issue_id)
+        if user.get("mfa_enabled"):
+            translation_key = "user_without_touch_key"
+        elif user.get("is_admin"):
+            translation_key = "admin_without_mfa"
+        else:
+            translation_key = "user_without_mfa"
         ir.async_create_issue(
             hass,
             DOMAIN,
             issue_id,
             is_fixable=False,
             severity=ir.IssueSeverity.WARNING,
-            translation_key="admin_without_mfa",
+            translation_key=translation_key,
             translation_placeholders={"user_name": user.get("name") or user["id"]},
         )
 
