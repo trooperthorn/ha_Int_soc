@@ -97,7 +97,35 @@ export interface DashboardSummary {
   risk_band_counts: Record<string, number>;
   mfa_counts: { enabled: number; disabled: number; exempt: number };
   detection_severity_counts: Record<string, number>;
-  entity_state_counts: { unavailable: number; unknown: number; total: number };
+  // unknown leaves out normal_unknown, the domains that rest at unknown (entity_reliability.py).
+  entity_state_counts: { unavailable: number; unknown: number; normal_unknown: number; total: number };
+}
+
+// Mirrors entity_reliability.py's list_unreliable_entities().
+export type EntityReliabilityCause =
+  | "orphan"
+  | "entry_not_loaded"
+  | "device_reachable"
+  | "source_offline"
+  | "no_value"
+  | "normal_unknown";
+
+export interface EntityReliabilityRow {
+  entity_id: string;
+  name: string;
+  state: "unavailable" | "unknown";
+  platform: string | null;
+  config_entry_id: string | null;
+  config_entry_title: string | null;
+  config_entry_state: string | null;
+  device_id: string | null;
+  device_name: string | null;
+  cause: EntityReliabilityCause;
+}
+
+export interface EntityReliabilityReport {
+  entities: EntityReliabilityRow[];
+  counts: Record<EntityReliabilityCause, number>;
 }
 
 // Mirrors vulns.py's DEVICE_STATUS_*: live availability, a separate axis from severity.
@@ -1796,6 +1824,10 @@ export const fetchDashboardDevices = (hass: HomeAssistant) =>
 
 export const fetchDashboardIntegrations = (hass: HomeAssistant) =>
   ws<IntegrationOverview>(hass, { type: "ha_soc/dashboard/integrations" });
+
+// Owner-only server-side.
+export const fetchEntityReliability = (hass: HomeAssistant) =>
+  ws<EntityReliabilityReport>(hass, { type: "ha_soc/entity_reliability/list" });
 
 export const fetchAccessInfo = (hass: HomeAssistant) =>
   ws<AccessInfo>(hass, { type: "ha_soc/access/info" });

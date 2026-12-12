@@ -1203,7 +1203,7 @@ export class HaSocDashboardView extends HaSocCustomizableView {
     const integ = this._integrationOverview;
     const openDetections = this._detections.filter((det) => det.status === "open");
 
-    const entityCounts = s.entity_state_counts ?? { unavailable: 0, unknown: 0, total: 0 };
+    const entityCounts = s.entity_state_counts ?? { unavailable: 0, unknown: 0, normal_unknown: 0, total: 0 };
     const failedUnknownTotal = entityCounts.unavailable + entityCounts.unknown;
 
     const allFilteredDevices = this._sortedFilteredDevices();
@@ -1244,15 +1244,15 @@ export class HaSocDashboardView extends HaSocCustomizableView {
       <h2 class="section-title">Operational detail</h2>
       <p class="section-subtitle">Entity-state reliability and security-source health behind the overview.</p>
       <div class="row2">
-        <div class="card clickable" @click=${() => this._goto("entity_remap")} title="Fix broken entity references">
+        <div class="card clickable" @click=${() => this._goto("entity_reliability")} title="See which entities and why">
           <div class="card-head">
             <div>
               <h3>Entity reliability</h3>
-              <div class="metric-context">Failed and unknown entity states</div>
+              <div class="metric-context">Unavailable and unknown entity states</div>
             </div>
             <div class="metric-number">${failedUnknownTotal.toLocaleString()}</div>
           </div>
-          <div class="identity-grid" style="grid-template-columns:repeat(2,minmax(0,1fr));">
+          <div class="identity-grid" style="grid-template-columns:repeat(3,minmax(0,1fr));">
             <div class="identity-stat">
               <div class="metric-label">Unavailable</div>
               <div class="value" style="color:var(--status-critical)">${entityCounts.unavailable.toLocaleString()}</div>
@@ -1260,6 +1260,10 @@ export class HaSocDashboardView extends HaSocCustomizableView {
             <div class="identity-stat">
               <div class="metric-label">Unknown</div>
               <div class="value" style="color:var(--status-warning)">${entityCounts.unknown.toLocaleString()}</div>
+            </div>
+            <div class="identity-stat" title="Buttons, scenes, events, notify and similar entities rest at unknown; not counted above">
+              <div class="metric-label">Unknown by design</div>
+              <div class="value">${(entityCounts.normal_unknown ?? 0).toLocaleString()}</div>
             </div>
           </div>
         </div>
