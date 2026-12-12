@@ -22,6 +22,11 @@ const CAUSES: { cause: EntityReliabilityCause; title: string; help: string }[] =
     help: "The config entry that provides it failed to set up, is retrying, or is not loaded. Fix or reload the integration.",
   },
   {
+    cause: "device_reachable",
+    title: "Device reachable",
+    help: "Another entity on the same device has a real state, so the device answers; the integration marks this one unavailable on purpose, for example a zone control while its zone is off.",
+  },
+  {
     cause: "source_offline",
     title: "Source offline",
     help: "The integration is loaded, or the entity has no config entry (YAML, templates), but the device or service behind it is not answering.",

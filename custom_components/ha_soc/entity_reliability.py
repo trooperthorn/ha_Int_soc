@@ -33,12 +33,14 @@ NORMAL_UNKNOWN_DOMAINS = frozenset(
 
 CAUSE_ORPHAN = "orphan"
 CAUSE_ENTRY_NOT_LOADED = "entry_not_loaded"
+CAUSE_DEVICE_REACHABLE = "device_reachable"
 CAUSE_SOURCE_OFFLINE = "source_offline"
 CAUSE_NO_VALUE = "no_value"
 CAUSE_NORMAL_UNKNOWN = "normal_unknown"
 CAUSES = (
     CAUSE_ORPHAN,
     CAUSE_ENTRY_NOT_LOADED,
+    CAUSE_DEVICE_REACHABLE,
     CAUSE_SOURCE_OFFLINE,
     CAUSE_NO_VALUE,
     CAUSE_NORMAL_UNKNOWN,
@@ -65,12 +67,24 @@ def list_unreliable_entities(hass: HomeAssistant) -> dict[str, Any]:
 
     An unavailable entity whose config entry is not loaded gets entry_not_loaded
     even when its state was restored, because the entry is what to fix. An
-    unavailable entity with no config entry (YAML, templates) is source_offline.
+    unavailable entity on a device where another entity has a real state is
+    device_reachable: the device answers and the integration marks this one
+    unavailable by design (a zone control while its zone is off). Any other
+    unavailable entity, including one with no config entry (YAML, templates),
+    is source_offline.
     """
     entity_registry = er.async_get(hass)
     device_registry = dr.async_get(hass)
+    states = hass.states.async_all()
+    live_devices: set[str] = set()
+    for state in states:
+        if state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+            continue
+        registry_entry = entity_registry.async_get(state.entity_id)
+        if registry_entry is not None and registry_entry.device_id:
+            live_devices.add(registry_entry.device_id)
     rows: list[dict[str, Any]] = []
-    for state in hass.states.async_all():
+    for state in states:
         if state.state not in (STATE_UNAVAILABLE, STATE_UNKNOWN):
             continue
         registry_entry = entity_registry.async_get(state.entity_id)
@@ -94,6 +108,8 @@ def list_unreliable_entities(hass: HomeAssistant) -> dict[str, Any]:
             cause = CAUSE_ENTRY_NOT_LOADED
         elif state.attributes.get(ATTR_RESTORED):
             cause = CAUSE_ORPHAN
+        elif device is not None and device.id in live_devices:
+            cause = CAUSE_DEVICE_REACHABLE
         else:
             cause = CAUSE_SOURCE_OFFLINE
         rows.append(

@@ -105,6 +105,7 @@ export interface DashboardSummary {
 export type EntityReliabilityCause =
   | "orphan"
   | "entry_not_loaded"
+  | "device_reachable"
   | "source_offline"
   | "no_value"
   | "normal_unknown";

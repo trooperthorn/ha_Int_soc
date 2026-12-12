@@ -135,6 +135,16 @@ async def test_list_classifies_each_counted_entity(hass: HomeAssistant) -> None:
     hass.states.async_set(normal, STATE_UNKNOWN)
     hass.states.async_set("sensor.yaml_template", STATE_UNAVAILABLE)
     hass.states.async_set("switch.fine", "on")
+    # A zone control that is unavailable while its zone is off; the receiver itself answers.
+    receiver = dr.async_get(hass).async_get_or_create(
+        config_entry_id=loaded.entry_id,
+        identifiers={("porchcam", "receiver-1")},
+        name="Receiver",
+    )
+    zone = _registry_entity(hass, "media_player", "receiver_main", loaded, device_id=receiver.id)
+    hass.states.async_set(zone, "off")
+    zone_volume = _registry_entity(hass, "number", "receiver_volume", loaded, device_id=receiver.id)
+    hass.states.async_set(zone_volume, STATE_UNAVAILABLE)
 
     connection = _ws_connection(is_owner=True)
     ws_entity_reliability_list(
@@ -145,6 +155,7 @@ async def test_list_classifies_each_counted_entity(hass: HomeAssistant) -> None:
     rows = {row["entity_id"]: row for row in result["entities"]}
 
     assert "switch.fine" not in rows
+    assert zone not in rows
     assert {entity_id: row["cause"] for entity_id, row in rows.items()} == {
         orphan: "orphan",
         offline: "source_offline",
@@ -152,6 +163,7 @@ async def test_list_classifies_each_counted_entity(hass: HomeAssistant) -> None:
         no_value: "no_value",
         normal: "normal_unknown",
         "sensor.yaml_template": "source_offline",
+        zone_volume: "device_reachable",
     }
     assert rows[offline] == {
         "entity_id": offline,
@@ -176,6 +188,7 @@ async def test_list_classifies_each_counted_entity(hass: HomeAssistant) -> None:
     assert result["counts"] == {
         "orphan": 1,
         "entry_not_loaded": 1,
+        "device_reachable": 1,
         "source_offline": 2,
         "no_value": 1,
         "normal_unknown": 1,
