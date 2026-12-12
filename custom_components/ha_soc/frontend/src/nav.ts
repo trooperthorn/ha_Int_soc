@@ -11,6 +11,7 @@ export type SocTab =
   | "logs"
   | "peripherals"
   | "entity_remap"
+  | "entity_reliability"
   | "entity_map"
   | "dashboard_files"
   | "integration_security"
@@ -47,6 +48,7 @@ export const SOC_WORKSPACES: SocWorkspaceDefinition[] = [
       { id: "network_devices", label: "Network Devices" },
       { id: "peripherals", label: "Local Peripherals" },
       { id: "entity_remap", label: "Entity ReMap" },
+      { id: "entity_reliability", label: "Entity Reliability" },
       { id: "entity_map", label: "Entity Map" },
       { id: "dashboard_files", label: "Dashboard Files" },
       { id: "integration_security", label: "Integration Security" },

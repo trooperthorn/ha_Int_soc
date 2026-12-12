@@ -411,6 +411,7 @@ def async_register_websocket_api(hass: HomeAssistant) -> None:
         ws_dashboard_summary,
         ws_dashboard_devices,
         ws_dashboard_integrations,
+        ws_entity_reliability_list,
         ws_probe_status,
         ws_peripherals_list,
         ws_peripherals_set_ignored,
@@ -1593,11 +1594,7 @@ async def ws_dashboard_summary(hass: HomeAssistant, connection, msg: dict) -> No
     active_users = [u for u in users if u.get("is_active")]
     mfa_states = [mfa_state(runtime.store, user) for user in active_users]
 
-    from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
-
-    all_states = hass.states.async_all()
-    unavailable_count = sum(1 for s in all_states if s.state == STATE_UNAVAILABLE)
-    unknown_count = sum(1 for s in all_states if s.state == STATE_UNKNOWN)
+    from .entity_reliability import entity_state_counts
 
     connection.send_result(
         msg["id"],
@@ -1608,11 +1605,7 @@ async def ws_dashboard_summary(hass: HomeAssistant, connection, msg: dict) -> No
             "users_at_risk_count": len(users_at_risk),
             "total_users_count": len(risk_results),
             "critical_high_vuln_count": len(high_crit_vulns),
-            "entity_state_counts": {
-                "unavailable": unavailable_count,
-                "unknown": unknown_count,
-                "total": len(all_states),
-            },
+            "entity_state_counts": entity_state_counts(hass),
             "risk_band_counts": {
                 band: len([r for r in risk_results.values() if r.get("band") == band])
                 for band in ("low", "moderate", "high", "critical")
@@ -1662,6 +1655,16 @@ async def ws_dashboard_integrations(hass: HomeAssistant, connection, msg: dict) 
     runtime = _runtime(hass)
     overview = await runtime.health.async_integration_overview()
     connection.send_result(msg["id"], overview)
+
+
+# Read-only, but it names every unavailable entity with its integration and device, so owner-only.
+@require_owner
+@websocket_api.websocket_command({vol.Required("type"): "ha_soc/entity_reliability/list"})
+@websocket_api.async_response
+async def ws_entity_reliability_list(hass: HomeAssistant, connection, msg: dict) -> None:
+    from .entity_reliability import list_unreliable_entities
+
+    connection.send_result(msg["id"], list_unreliable_entities(hass))
 
 
 @require_soc_access

@@ -20,6 +20,7 @@ import "./views/logs-view";
 import "./views/peripherals-view";
 import "./views/network-devices-view";
 import "./views/entity-remap-view";
+import "./views/entity-reliability-view";
 import "./views/entity-map-view";
 import "./views/dashboard-files-view";
 import "./views/integration-security-view";
@@ -497,6 +498,13 @@ export class HaSocPanel extends LitElement {
         ></ha-soc-network-security-view>`;
       case "entity_remap":
         return html`<ha-soc-entity-remap-view .hass=${this.hass} .customizeMode=${cm}></ha-soc-entity-remap-view>`;
+      case "entity_reliability":
+        // Defense in depth: entity_reliability/list is owner-only on the server.
+        if (!this._access?.is_owner) {
+          return html`<div class="denied"><div class="icon">🔒</div><h2>Owner only</h2>
+            <p>Entity Reliability names every unavailable entity with its integration and device, so it is available to the account owner only.</p></div>`;
+        }
+        return html`<ha-soc-entity-reliability-view .hass=${this.hass}></ha-soc-entity-reliability-view>`;
       case "entity_map":
         // Canvas view: it owns its own layout, so it does not participate in Customize.
         return html`<ha-soc-entity-map-view .hass=${this.hass}></ha-soc-entity-map-view>`;
