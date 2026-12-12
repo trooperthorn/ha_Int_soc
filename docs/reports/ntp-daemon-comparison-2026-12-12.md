@@ -129,29 +129,53 @@ ruled out on Trixie by its refclock gap.
 
 ## Enforcement design
 
-Layer the controls so that each one catches what the others miss:
+The 192.168 networks are routed by the UniFi gateway. The Home Assistant host
+is `192.168.30.3` on Voice (VLAN 30) and `192.168.1.2` on IoT (VLAN 10). The
+owner chose to have IoT use `192.168.1.2` and every other network use
+`192.168.30.3`.
 
-1. Redirect: UDP 123 from the 192.168 networks goes to the Home Assistant
-   host's chrony, whatever destination the device asked for. This catches
-   hard-coded IP addresses, the main IoT failure. The rule must live on the
-   device that routes those networks, which is the UniFi gateway, as a
-   destination NAT rule to `192.168.30.3:123` that excludes the host's own
-   address as a source. The app's `enforce_interfaces` option only helps
-   when the host itself is the router, which it is not here.
-2. DHCP option 42 pointing at the host's address on each network, set on
-   whichever service hands out leases (unverified; likely the UniFi gateway).
-3. Technitium DNS overrides that resolve `pool.ntp.org`, `*.pool.ntp.org`,
+| Network | Subnet | NTP server handed out | Redirect needs hairpin NAT | Redirected clients appear in chrony as |
+| --- | --- | --- | --- | --- |
+| IoT (VLAN 10) | `192.168.1.0/24` | `192.168.1.2` | Yes, server is on the same subnet | the gateway, `192.168.1.1` |
+| Voice (VLAN 30) | `192.168.30.0/24` | `192.168.30.3` | Yes, server is on the same subnet | the gateway, `192.168.30.1` |
+| MGMT, Servers, Guest | per network | `192.168.30.3` | No, the reply returns through the gateway | the real client address |
+
+Why the hairpin: when the gateway rewrites a same-subnet client's NTP packet
+to a server on that subnet, the server replies to the client directly, the
+reply never passes back through the gateway, and the client sees an answer from
+an address it did not ask. A source NAT (masquerade) on those redirected
+packets makes the reply return through the gateway, at the cost of chrony
+seeing the gateway instead of the client. Clients that use the DHCP option or
+the DNS names talk to chrony directly and are logged with their real address,
+which is why those two layers come first.
+
+Layers, in the order to apply them:
+
+1. DHCP option 42 (NTP server) on each UniFi network, per the table.
+2. Technitium: local primary zones for `pool.ntp.org` (with a `*` record),
    `time.google.com`, `time.windows.com`, `time.apple.com`, and
-   `time.cloudflare.com` to the host. These are cosmetic once the redirect
-   exists, but they keep a device's own logs honest.
-4. Optional: block TCP 4460 (NTS-KE) outbound from the IoT networks. NTS
-   clients then fail closed instead of slipping past the redirect, so test
-   them before blocking.
+   `time.cloudflare.com`. With the Split Horizon app, one APP record per name
+   answers `192.168.1.2` to `192.168.1.0/24` and `192.168.30.3` to everyone
+   else; without it, plain A records answer `192.168.30.3` to everyone and IoT
+   clients cross the gateway. The zones answer no AAAA, so clients cannot
+   reach a public server over IPv6 through these names.
+3. UniFi destination NAT for UDP 123 from each 192.168 network to that
+   network's server, excluding sources `192.168.30.3` and `192.168.1.2` (so
+   chrony and HAOS still reach the Pi and the DC) and destinations that are
+   already the server. Add a masquerade rule for the IoT and Voice redirects.
+   Zone firewall policy must allow UDP 123 from MGMT, Servers, and Guest to
+   `192.168.30.3` (unverified whether it does today).
+4. Optional: block TCP 4460 (NTS-KE) outbound from IoT. NTS clients then fail
+   closed instead of slipping past the redirect, so test them first.
+
+Out of scope: the 10.x networks behind the Cisco router keep using the DC and
+the Pi. IPv6 NTP to hard-coded addresses is not redirected by an IPv4 rule.
 
 Each of these is a production change. Before applying one, write the rollback
-down (disable or delete the UniFi NAT rule; remove the DHCP option; delete the
-DNS records), and get the owner's explicit agreement. The boot line is never
-touched.
+down (remove the DHCP option; delete the zones; disable or delete the NAT and
+masquerade rules), and get the owner's explicit agreement. The UniFi menu
+paths and the Split Horizon record format were not checked against the owner's
+versions. The boot line is never touched.
 
 ## Live findings after install
 
