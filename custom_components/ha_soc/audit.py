@@ -1987,8 +1987,13 @@ class AuditLog:
         category: str | None = None,
         ip: str | None = None,
         limit: int = 200,
+        where: Callable[[dict[str, Any]], bool] | None = None,
     ) -> list[dict[str, Any]]:
         """Return matching records, newest first, truncated to ``limit``.
+
+        ``where`` is a further filter, called in the executor after every other test
+        and at most once per record, newest first; rows it rejects do not count toward
+        ``limit``. It may keep state, for example to keep only the first row per key.
 
         ``since``/``until`` are aware UTC datetimes (as returned by
         ``dt_util.utcnow()``). Defaults to the last 7 days if ``since`` is
@@ -2003,7 +2008,7 @@ class AuditLog:
         # that a concurrent flush writes meanwhile is seen twice and merged by seq below.
         buffered = self._prepare_buffered()
         return await self.hass.async_add_executor_job(
-            self._sync_query, since, until, user_id, category, ip, limit, buffered
+            self._sync_query, since, until, user_id, category, ip, limit, buffered, where
         )
 
     def _sync_query(
@@ -2015,6 +2020,7 @@ class AuditLog:
         ip: str | None,
         limit: int,
         buffered: list[dict[str, Any]] | None = None,
+        where: Callable[[dict[str, Any]], bool] | None = None,
     ) -> list[dict[str, Any]]:
         until_dt = until or dt_util.utcnow()
         since_dt = since or (until_dt - _DEFAULT_QUERY_LOOKBACK)
@@ -2031,7 +2037,7 @@ class AuditLog:
                 return False
             if ip is not None and record.get("ip") != ip:
                 return False
-            return True
+            return where is None or where(record)
 
         results: list[dict[str, Any]] = []
         seen_seqs: set[int] = set()

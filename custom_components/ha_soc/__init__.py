@@ -54,6 +54,7 @@ from .risk import RiskEngine
 from .scanner import IntegrationScanner
 from .secrets_store import HaSocSecretStore, async_migrate_legacy_secrets
 from .resource_watchdog import ResourceWatchdog
+from .geoip import GeoCountryDatabase
 from .observe_push import DATA_QUEUE_CARRY, ObservePusher, SnapshotCollector
 from .store import HaSocData
 from .syslog_export import SyslogExporter
@@ -107,6 +108,7 @@ class HaSocRuntimeData:
     observe: ObservePusher
     unifi_history: UniFiHistory
     unifi_monitor: UniFiMonitor
+    geoip: GeoCountryDatabase
     _stopped: bool = field(default=False, init=False, repr=False)
 
     async def async_stop_services(self) -> None:
@@ -289,6 +291,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HaSocConfigEntry) -> boo
         observe=observe,
         unifi_history=unifi_history,
         unifi_monitor=unifi_monitor,
+        geoip=GeoCountryDatabase(hass, store),
     )
 
     # Registered before anything starts: core runs these callbacks when this setup

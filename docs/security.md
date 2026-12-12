@@ -467,7 +467,9 @@ Entity ReMap backups are written 0o600 in a 0o700 directory (re-chmodding a wide
 
 ### Data disclosure
 
-The CVE correlation pass sends device manufacturer and model strings from the device registry to NIST's NVD over HTTPS, together with the optional API key. Nothing else leaves the instance. The pass is on by default, disclosed in the Settings tab, and switched off by `nvd_lookups_enabled` (D-12, work plan item 4.9).
+The CVE correlation pass sends device manufacturer and model strings from the device registry to NIST's NVD over HTTPS, together with the optional API key. Nothing else from the device registry leaves the instance. The pass is on by default, disclosed in the Settings tab, and switched off by `nvd_lookups_enabled` (D-12, work plan item 4.9).
+
+The Login and threat origins lookup downloads DB-IP's public IP-to-Country Lite file from `download.db-ip.com` over HTTPS, and only when the owner has turned on `geo_lookup_enabled` and presses Download in Settings. The request carries no household address and no record data, only Home Assistant's standard User-Agent from the instance's public address; every lookup runs locally against the packed table in `<config>/ha_soc/` (mode 0600). The summary that uses it is owner-only and returns country codes and counts, never an address, and no country is stored on a detection, audit record, event or syslog line (geoip.py).
 
 ## Redaction rules
 
