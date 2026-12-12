@@ -17,6 +17,9 @@ import homeassistant.util.dt as dt_util
 from homeassistant.core import HomeAssistant
 
 from .const import (
+    AUDIT_MFA_CODE_REUSED,
+    AUDIT_MFA_LOCKOUT,
+    AUDIT_MFA_TOUCH_UNAVAILABLE,
     DETECTION_OPEN,
     DETECTION_RESOLVED,
     SEVERITY_CRITICAL,
@@ -46,6 +49,11 @@ RULE_DISABLED_USER_ACTIVITY = "disabled_user_activity"
 RULE_PROBE_AUTH_REJECTED = "probe_auth_rejected"
 RULE_EXTERNAL_AUDIT_CHAIN_BREAK = "external_audit_chain_break"
 RULE_AUDIT_CAP_EVICTION = "audit_cap_eviction"
+# Each MFA sign-in rule reads the audit category of the same name; see mfa_guard.py.
+RULE_MFA_REMOVED = "mfa_removed"
+RULE_MFA_LOCKOUT = AUDIT_MFA_LOCKOUT
+RULE_MFA_CODE_REUSED = AUDIT_MFA_CODE_REUSED
+RULE_MFA_TOUCH_UNAVAILABLE = AUDIT_MFA_TOUCH_UNAVAILABLE
 # Network inventory rules read inventory.py's records, not the audit log; see
 # docs/NETWORK-INVENTORY-DESIGN.md.
 RULE_NETWORK_DEVICE_NEW = "network_device_new"
@@ -188,6 +196,19 @@ NETWORK_DEVICE_BURST_LISTED = 10
 NETWORK_CHANGE_LOOKBACK_HOURS = 24
 PROBE_AUTH_REJECTED_QUERY_LIMIT = 5000
 
+MFA_SIGN_IN_LOOKBACK_HOURS = 24
+MFA_SIGN_IN_QUERY_LIMIT = 5000
+_TOUCH_KEY_FACTOR = "touch_key"
+# rule id (also the audit category) -> severity and title
+_MFA_SIGN_IN_RULES: dict[str, tuple[str, str]] = {
+    RULE_MFA_LOCKOUT: (SEVERITY_HIGH, "Repeated wrong sign-in codes for {name}"),
+    RULE_MFA_CODE_REUSED: (SEVERITY_MEDIUM, "A sign-in code was used twice for {name}"),
+    RULE_MFA_TOUCH_UNAVAILABLE: (
+        SEVERITY_HIGH,
+        "{name} signed in without a checked YubiKey touch code",
+    ),
+}
+
 # Oldest trigger timestamps fall off the front; overflow only undercounts recurrences.
 MAX_TRIGGER_EVENTS_TRACKED = 200
 
@@ -284,6 +305,8 @@ class DetectionEngine:
             self._rule_probe_auth_rejected,
             self._rule_external_audit_chain_break,
             self._rule_audit_cap_eviction,
+            self._rule_mfa_removed,
+            self._rule_mfa_sign_in,
             self._rule_network_device_new,
             self._rule_network_changes,
         ):
@@ -1051,6 +1074,79 @@ class DetectionEngine:
                     event_ts=ts,
                 )
             )
+        return results
+
+    async def _rule_mfa_removed(self, now, users, users_by_id):
+        """A user's MFA module or last YubiKey went away. The first pass only records."""
+        results = []
+        registered = {module.id for module in self.hass.auth.auth_mfa_modules}
+        for user in users:
+            user_id = user["id"]
+            current = set(user.get("mfa_modules") or [])
+            if self.store.mfa_keys_for(user_id):
+                current.add(_TOUCH_KEY_FACTOR)
+            baseline = self.store.data["user_baselines"].setdefault(user_id, {})
+            previous = baseline.get("mfa_snapshot")
+            if previous is not None:
+                # A module missing from configuration.yaml is not a user's change.
+                unloaded = set(previous) - registered - {_TOUCH_KEY_FACTOR}
+                removed = set(previous) - current - unloaded
+                current |= unloaded
+                if removed:
+                    name = user.get("name", user_id)
+                    results.append(
+                        self._upsert_detection(
+                            rule_id=RULE_MFA_REMOVED,
+                            subject=user_id,
+                            bucket=_hour_bucket(now),
+                            severity=SEVERITY_HIGH if user.get("is_admin") else SEVERITY_MEDIUM,
+                            title=f"Multi-factor sign-in was removed from {name}",
+                            user_id=user_id,
+                            ip=None,
+                            detail={"removed": sorted(removed), "remaining": sorted(current)},
+                            now=now,
+                        )
+                    )
+            if previous is None or set(previous) != current:
+                baseline["mfa_snapshot"] = sorted(current)
+                self.store.async_schedule_save()
+        return results
+
+    async def _rule_mfa_sign_in(self, now, users, users_by_id):
+        """Sign-in guard events, at most one detection per (rule, user, hour)."""
+        results = []
+        since = now - timedelta(hours=MFA_SIGN_IN_LOOKBACK_HOURS)
+        for rule_id, (severity, title) in _MFA_SIGN_IN_RULES.items():
+            emitted: set[tuple[str, str]] = set()
+            for event in await self.audit.async_query(
+                since=since, category=rule_id, limit=MFA_SIGN_IN_QUERY_LIMIT
+            ):
+                user_id = event.get("user_id")
+                ts = dt_util.parse_datetime(event["ts"]) if event.get("ts") else None
+                if not user_id or ts is None:
+                    continue
+                # Nobody signed in on these; they stay in the audit log only.
+                if (event.get("detail") or {}).get("result") == "not_checked":
+                    continue
+                bucket = _hour_bucket(ts)
+                if (user_id, bucket) in emitted:
+                    continue
+                emitted.add((user_id, bucket))
+                name = users_by_id.get(user_id, {}).get("name", user_id)
+                results.append(
+                    self._upsert_detection(
+                        rule_id=rule_id,
+                        subject=user_id,
+                        bucket=bucket,
+                        severity=severity,
+                        title=title.format(name=name),
+                        user_id=user_id,
+                        ip=event.get("ip"),
+                        detail=dict(event.get("detail") or {}),
+                        now=now,
+                        event_ts=ts,
+                    )
+                )
         return results
 
     async def _rule_external_audit_chain_break(self, now, users, users_by_id):

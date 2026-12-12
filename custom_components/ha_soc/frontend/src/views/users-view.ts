@@ -4,19 +4,32 @@ import { sharedStyles } from "../styles";
 import { HaSocCustomizableView } from "../customizable-view";
 import type { LayoutSection } from "../customize";
 import { SortState, sortRows, sortableTh } from "../sortable";
+import "./mfa-panels";
 import {
   HaSocUser,
+  MfaOverride,
   RiskResult,
   fetchAccessInfo,
   fetchUsers,
   fetchRisk,
   deactivateUser,
+  resetMfa,
   revokeAllSessions,
+  setMfaOverride,
   setPassword,
 } from "../data/ha-soc-ws";
 
 // Core's admin group id; the server gate keys on admin-group membership, not is_admin (false for a deactivated admin).
 const ADMIN_GROUP_ID = "system-admin";
+
+// Worst first, so sorting by MFA groups the accounts that need action.
+const MFA_STATE_ORDER: HaSocUser["mfa_state"][] = [
+  "missing",
+  "out_of_scope",
+  "not_assessable",
+  "exempt",
+  "enrolled",
+];
 
 @customElement("ha-soc-users-view")
 export class HaSocUsersView extends HaSocCustomizableView {
@@ -39,6 +52,10 @@ export class HaSocUsersView extends HaSocCustomizableView {
   @state() private _pwKeepSessions = false;
   @state() private _pwError: string | null = null;
   @state() private _pwNotice: string | null = null;
+  // In-panel MFA management state: open user id, revoke opt-out, server rejection message.
+  @state() private _mfaUserId: string | null = null;
+  @state() private _mfaKeepSessions = false;
+  @state() private _mfaError: string | null = null;
   // Owner flag from ha_soc/access/info; false by default and on failure so the buttons fail closed.
   @state() private _isOwner = false;
 
@@ -89,7 +106,7 @@ export class HaSocUsersView extends HaSocCustomizableView {
   }
 
   private async _onRevokeAll(userId: string) {
-    if (!confirm("Revoke every interactive session for this user? Long-lived tokens are kept.")) return;
+    if (!confirm("Revoke every session and long-lived access token for this user? Anything that uses one of those tokens stops working.")) return;
     this._busyUserId = userId;
     try {
       await revokeAllSessions(this.hass, userId);
@@ -106,6 +123,161 @@ export class HaSocUsersView extends HaSocCustomizableView {
     this._pwKeepSessions = false;
     this._pwError = null;
     this._pwNotice = null;
+    this._mfaUserId = null;
+  }
+
+  private _onToggleMfaPanel(userId: string) {
+    this._mfaUserId = this._mfaUserId === userId ? null : userId;
+    this._mfaKeepSessions = false;
+    this._mfaError = null;
+    this._pwUserId = null;
+    this._pwNotice = null;
+  }
+
+  // Refreshes the table without the loading state, which would close the open panel.
+  private async _refreshUsers() {
+    try {
+      this._users = await fetchUsers(this.hass);
+    } catch (err: any) {
+      this._mfaError = err?.message ?? String(err);
+    }
+  }
+
+  private async _onResetMfa(u: HaSocUser) {
+    if (
+      !confirm(
+        `Reset MFA for ${u.name ?? u.id}? Their authenticator app and YubiKeys stop working, and they can sign in with the password only until they enroll again.`
+      )
+    )
+      return;
+    this._busyUserId = u.id;
+    this._mfaError = null;
+    try {
+      const res = await resetMfa(this.hass, u.id, !this._mfaKeepSessions);
+      this._pwNotice = `MFA reset for ${u.name ?? u.id}. Sessions revoked: ${res.sessions_revoked}.`;
+      this._mfaUserId = null;
+      await this._refreshUsers();
+    } catch (err: any) {
+      this._mfaError = err?.message ?? "Could not reset MFA.";
+    } finally {
+      this._busyUserId = null;
+    }
+  }
+
+  private async _onOverride(u: HaSocUser, value: string) {
+    this._mfaError = null;
+    try {
+      await setMfaOverride(this.hass, u.id, (value || null) as MfaOverride | null);
+    } catch (err: any) {
+      this._mfaError = err?.message ?? "Could not save the override.";
+    }
+    await this._refreshUsers();
+  }
+
+  private _renderMfaPanel(u: HaSocUser) {
+    const overridable = !u.is_owner && (u.local_only || !u.is_active);
+    const isSelf = u.id === this.hass.user?.id;
+    return html`
+      <tr>
+        <td colspan="7" style="background:rgba(var(--rgb-primary-text-color,0,0,0),0.03);">
+          <div style="display:flex;flex-direction:column;gap:12px;max-width:640px;">
+            <div style="font-weight:600;font-size:13px;">Multi-factor sign-in for ${u.name ?? u.id}</div>
+            ${u.mfa_modules.includes("totp")
+              ? html`<ha-soc-mfa-keys
+                  .hass=${this.hass}
+                  .userId=${u.id}
+                  @mfa-changed=${() => this._refreshUsers()}
+                ></ha-soc-mfa-keys>`
+              : html`<div class="muted" style="font-size:12.5px;line-height:1.5;">
+                  No authenticator app is enrolled. The user enrolls it in their own Home
+                  Assistant profile, under Security. YubiKeys can be added after that.
+                </div>`}
+            ${overridable
+              ? html`
+                  <label class="settings-row">
+                    <span>
+                      Policy override
+                      <span class="muted" style="display:block;font-size:11.5px;"
+                        >Applies while the account is local-only or deactivated.</span
+                      >
+                    </span>
+                    <select
+                      @change=${(e: Event) => this._onOverride(u, (e.target as HTMLSelectElement).value)}
+                    >
+                      <option value="" ?selected=${!u.mfa_override}>Follow the policy</option>
+                      <option value="exempt" ?selected=${u.mfa_override === "exempt"}>Exempt</option>
+                      <option value="required" ?selected=${u.mfa_override === "required"}>MFA required</option>
+                    </select>
+                  </label>
+                `
+              : nothing}
+            ${isSelf || !(u.mfa_enabled || u.mfa_key_count || u.mfa_locked_seconds)
+              ? nothing
+              : html`
+                  <div class="muted" style="font-size:12.5px;line-height:1.5;">
+                    Use Reset MFA when a phone or key is lost. It turns off the authenticator
+                    app, removes the YubiKeys, clears a lockout, and signs the user out.
+                    Long-lived access tokens are kept.
+                  </div>
+                  <label
+                    style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer;"
+                  >
+                    <input
+                      type="checkbox"
+                      .checked=${this._mfaKeepSessions}
+                      @change=${(e: Event) => (this._mfaKeepSessions = (e.target as HTMLInputElement).checked)}
+                    />
+                    Keep this user signed in (not recommended if a device is lost)
+                  </label>
+                  <div class="toolbar" style="margin:0;">
+                    <button
+                      class="ha-btn danger"
+                      ?disabled=${this._busyUserId === u.id}
+                      @click=${() => this._onResetMfa(u)}
+                    >
+                      ${this._busyUserId === u.id ? "Resetting…" : "Reset MFA"}
+                    </button>
+                  </div>
+                `}
+            ${this._mfaError
+              ? html`<div role="alert" style="color:var(--error-color,#db4437);font-size:12.5px;">
+                  ${this._mfaError}
+                </div>`
+              : nothing}
+          </div>
+        </td>
+      </tr>
+    `;
+  }
+
+  private _renderMfaCell(u: HaSocUser) {
+    const factors = [
+      u.mfa_modules.includes("totp") ? "app" : null,
+      ...u.mfa_modules.filter((id) => id !== "totp"),
+      u.mfa_key_count ? `${u.mfa_key_count} YubiKey${u.mfa_key_count === 1 ? "" : "s"}` : null,
+    ].filter(Boolean);
+    const pill = (band: string, text: string) =>
+      html`<span class="pill ${band}" style="white-space:nowrap;"><span class="dot"></span>${text}</span>`;
+    const missing = u.mfa_enabled ? "no YubiKey" : "none";
+    return html`
+      ${u.mfa_state === "enrolled"
+        ? pill("good", "enabled")
+        : u.mfa_state === "missing"
+          ? pill("high", missing)
+          : u.mfa_state === "out_of_scope"
+            ? pill("medium", missing)
+            : u.mfa_state === "exempt"
+              ? pill("info", "exempt")
+              : html`<span
+                  class="muted"
+                  title="Every credential this user has comes from an external auth provider (SSO/header proxy, trusted networks, or a command-line provider). Home Assistant cannot see a second factor enforced upstream, so MFA cannot be assessed for this account."
+                  >not assessable</span
+                >`}
+      ${factors.length ? html`<div class="muted" style="font-size:11.5px;">${factors.join(", ")}</div>` : nothing}
+      ${u.mfa_locked_seconds
+        ? html`<div><span class="tag cosmetic">locked ${Math.ceil(u.mfa_locked_seconds / 60)} min</span></div>`
+        : nothing}
+    `;
   }
 
   private async _onSubmitPassword(userId: string) {
@@ -210,13 +382,19 @@ export class HaSocUsersView extends HaSocCustomizableView {
     const users = sortRows(this._users, s, {
       user: (u) => u.name ?? u.id,
       role: (u) => `${u.is_admin ? "Admin" : "User"}${u.local_only ? " · local only" : ""}`,
-      mfa: (u) => u.mfa_enabled,
+      mfa: (u) => MFA_STATE_ORDER.indexOf(u.mfa_state),
       risk: (u) => this._risk[u.id]?.score ?? null,
       last_login: (u) => (u.last_login_at ? Date.parse(u.last_login_at) : null),
       tokens: (u) => u.llat_count,
     });
 
     const sections: LayoutSection[] = [
+      {
+        id: "my_mfa",
+        title: "Your Multi-Factor Sign-in",
+        render: () =>
+          html`<ha-soc-my-mfa .hass=${this.hass} @mfa-changed=${() => this._refreshUsers()}></ha-soc-my-mfa>`,
+      },
       {
         id: "users",
         title: "Users & Access",
@@ -226,8 +404,8 @@ export class HaSocUsersView extends HaSocCustomizableView {
         <h3>Users &amp; Access</h3>
         <p class="muted" style="margin-top:-8px;font-size:12.5px;">
           Last login is derived from refresh-token activity — a background token
-          refresh looks the same as a fresh interactive login. MFA status is read
-          directly from the auth store but cannot be enforced by Home Assistant.
+          refresh looks the same as a fresh interactive login. MFA status follows the
+          MFA policy in Settings.
         </p>
         ${this._pwNotice
           ? html`<p class="muted" style="font-size:12.5px;">${this._pwNotice}</p>`
@@ -256,15 +434,7 @@ export class HaSocUsersView extends HaSocCustomizableView {
                   </td>
                   <td>${u.is_admin ? "Admin" : "User"}${u.local_only ? " · local only" : ""}</td>
                   <td>
-                    ${u.mfa_enabled
-                      ? html`<span class="pill good"><span class="dot"></span>enabled</span>`
-                      : u.mfa_assessable === false
-                        ? html`<span
-                            class="muted"
-                            title="Every credential this user has comes from an external auth provider (SSO/header proxy, trusted networks, or a command-line provider). Home Assistant cannot see a second factor enforced upstream, so MFA cannot be assessed for this account."
-                            >not assessable</span
-                          >`
-                        : html`<span class="pill high"><span class="dot"></span>none</span>`}
+                    ${this._renderMfaCell(u)}
                   </td>
                   <td>
                     ${risk
@@ -291,6 +461,16 @@ export class HaSocUsersView extends HaSocCustomizableView {
                       >
                         ${this._pwUserId === u.id ? "Close" : "Reset password"}
                       </button>
+                      ${this._isOwner
+                        ? html`<button
+                            class="ha-btn"
+                            ?disabled=${this._busyUserId === u.id}
+                            aria-expanded=${this._mfaUserId === u.id ? "true" : "false"}
+                            @click=${() => this._onToggleMfaPanel(u.id)}
+                          >
+                            ${this._mfaUserId === u.id ? "Close" : "MFA"}
+                          </button>`
+                        : nothing}
                       <button
                         class="ha-btn"
                         ?disabled=${this._busyUserId === u.id || this._adminTargetLocked(u)}
@@ -315,6 +495,7 @@ export class HaSocUsersView extends HaSocCustomizableView {
                   </td>
                 </tr>
                 ${this._pwUserId === u.id ? this._renderPasswordPanel(u) : nothing}
+                ${this._mfaUserId === u.id ? this._renderMfaPanel(u) : nothing}
               `;
             })}
           </tbody>

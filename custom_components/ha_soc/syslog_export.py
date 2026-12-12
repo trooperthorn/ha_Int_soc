@@ -96,6 +96,9 @@ _CEF_EVENT_NAMES = {
     "login_fail_suppressed": "Failed Logins Rate Limited",
     "login_ok": "Successful Login",
     "lovelace_change": "Dashboard Change",
+    "mfa_lockout": "Repeated Wrong Sign-in Codes",
+    "mfa_code_reused": "Sign-in Code Reused",
+    "mfa_touch_unavailable": "YubiKey Touch Code Not Checked",
     "privileged_read": "Privileged Read",
     "programming_session": "Panel Programming Session",
     "probe_auth_rejected": "Probe Authentication Rejected",
@@ -124,6 +127,9 @@ _CEF_HIGH_7 = {
     "firewall_pending_discarded",
     "login_fail",
     "login_fail_suppressed",
+    "mfa_lockout",
+    "mfa_code_reused",
+    "mfa_touch_unavailable",
     "user_deactivated",
     "user_removed",
 }
@@ -187,6 +193,9 @@ def _severity(record: dict[str, Any]) -> int:
         "user_removed",
         "user_deactivated",
         "audit_tail_repaired",
+        "mfa_lockout",
+        "mfa_code_reused",
+        "mfa_touch_unavailable",
     }:
         return 4  # warning
     if category.endswith("_change") or category == "soc_config_change":

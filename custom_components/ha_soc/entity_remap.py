@@ -997,6 +997,11 @@ class _EntityLookup:
             return None, None
         return STATUS_MISSING, None
 
+    def config_entry_id(self, entity_id: str) -> str | None:
+        """The config entry that owns the entity's registry row, if any."""
+        entry = self._registry.get(entity_id)
+        return entry.config_entry_id if entry is not None else None
+
 
 def _storage_source_summary(scan: StorageScan, lookup: _EntityLookup) -> dict[str, Any]:
     """Per-source result, with per-group counts for grouped items (Alarmo areas):
@@ -1029,8 +1034,9 @@ async def async_scan_entity_references(hass: HomeAssistant) -> dict[str, Any]:
     field, another integration's config entry, or a known integration storage
     source, that is missing or disabled. Lovelace dashboards are deliberately
     not walked here. The config-entry walk skips disabled and ignored entries
-    (nothing is running there) and any value that names a registered service
-    (``notify.mobile_app_x`` is a service, not a dead entity).
+    (nothing is running there), any value that names a registered service
+    (``notify.mobile_app_x`` is a service, not a dead entity), and any entity
+    the referencing entry owns itself.
 
     Returns ``broken`` (each with ``status`` and ``disabled_by``),
     ``sources_not_read`` (configured storage sources this pass could not
@@ -1090,6 +1096,10 @@ async def async_scan_entity_references(hass: HomeAssistant) -> dict[str, Any]:
         ):
             domain, object_id = split_entity_id(entry_ref.entity_id)
             if domain not in lookup.domains or hass.services.has_service(domain, object_id):
+                continue
+            # An entry's own output (Powercalc keeps its sensors' ids) is not a
+            # dependency on another entity; the user may disable it on purpose.
+            if lookup.config_entry_id(entry_ref.entity_id) == entry.entry_id:
                 continue
             _note(
                 entry_ref.entity_id,
