@@ -25,9 +25,10 @@ the last section are run.
 | Tier | Host | Daemon | Serves | Source |
 | --- | --- | --- | --- | --- |
 | Stratum 1 | Raspberry Pi 3B+, GPS HAT, `10.1.23.45/30` | chrony 4.6.1 (Debian Trixie), gpsd SOCK refclocks, PPS preferred | the 10.x network, including the Windows DC | runbook sections 6 and 10 |
-| Stratum 2 | Home Assistant host, `hassio-addons/app-chrony` | chrony 4.8-r7 (Alpine, pinned in the app Dockerfile) | the 192.168.x.x networks the host routes | owner statement; package from the Dockerfile |
+| Stratum 2 | Home Assistant host, `hassio-addons/app-chrony` | chrony 4.8-r7 (Alpine, pinned in the app Dockerfile) | the 192.168.x.x networks, as a host on them | owner statement; package from the Dockerfile |
 
-The Home Assistant host is production, house DNS, and the IoT VLAN gateway.
+The Home Assistant host is production and house DNS. It is not the router for
+the 192.168 networks: a UniFi gateway is (see "Live findings after install").
 
 ## Bottom line
 
@@ -130,11 +131,15 @@ ruled out on Trixie by its refclock gap.
 
 Layer the controls so that each one catches what the others miss:
 
-1. Redirect: UDP 123 from the 192.168 interfaces goes to the Home Assistant
+1. Redirect: UDP 123 from the 192.168 networks goes to the Home Assistant
    host's chrony, whatever destination the device asked for. This catches
-   hard-coded IP addresses, the main IoT failure.
-2. DHCP option 42 pointing at the host's address on each network, if the host
-   serves DHCP (unverified which service hands out leases).
+   hard-coded IP addresses, the main IoT failure. The rule must live on the
+   device that routes those networks, which is the UniFi gateway, as a
+   destination NAT rule to `192.168.30.3:123` that excludes the host's own
+   address as a source. The app's `enforce_interfaces` option only helps
+   when the host itself is the router, which it is not here.
+2. DHCP option 42 pointing at the host's address on each network, set on
+   whichever service hands out leases (unverified; likely the UniFi gateway).
 3. Technitium DNS overrides that resolve `pool.ntp.org`, `*.pool.ntp.org`,
    `time.google.com`, `time.windows.com`, `time.apple.com`, and
    `time.cloudflare.com` to the host. These are cosmetic once the redirect
@@ -143,10 +148,37 @@ Layer the controls so that each one catches what the others miss:
    clients then fail closed instead of slipping past the redirect, so test
    them before blocking.
 
-Any of these that persists on the host is a production change. Before
-applying it, write the rollback down (stop the app or delete the named chain;
-remove the DHCP option; delete the DNS records), and get the owner's explicit
-agreement. The boot line is never touched.
+Each of these is a production change. Before applying one, write the rollback
+down (disable or delete the UniFi NAT rule; remove the DHCP option; delete the
+DNS records), and get the owner's explicit agreement. The boot line is never
+touched.
+
+## Live findings after install
+
+Read on 2026-12-12 through the Home Assistant WebSocket API (Supervisor proxy
+and the HA SOC container-log command), after `ha_app_chrony` 2026.12.12.2 was
+installed. Read-only except where stated.
+
+- The app runs as `dbe02451_chrony` with rating 3, `host_network`, and
+  `SYS_TIME` plus `NET_ADMIN`. It selects the Pi within about ten seconds of
+  starting, and the emitter reports stratum 2, leap Normal, offset under 1 ms.
+- `set_system_clock` had been turned on while HAOS `use_ntp` was also on. It
+  was set back to `false` with the owner's agreement, so only HAOS disciplines
+  the host clock. The drift file saved during the overlap read -10.6 ppm on the
+  next start, against -0.3 ppm before; chronyd re-learns it.
+- Host interfaces: `enp89s0` at `192.168.30.3/24`, default gateway
+  `192.168.30.1`, and `enp88s0` at `192.168.1.2/24` with no gateway. The host
+  has no address on the Pi's `/30` link. The owner confirmed both 192.168
+  gateways are a UniFi gateway.
+- Consequence: a device's NTP packet to a public server goes to the UniFi
+  gateway and never enters the host, so `enforce_interfaces` on the host would
+  catch only traffic already addressed to it. It was left empty. Enforcement
+  moves to a UniFi destination NAT rule.
+- No client had queried the app in the first fifteen minutes, which fits no
+  enforcement being in place yet.
+- The installed slug differs from the one the Marketplace PR reported
+  (`61388add_chrony`). The prefix is derived from the repository URL the
+  store was added under; why the two differ is unverified.
 
 ## Detection value for HA SOC
 
