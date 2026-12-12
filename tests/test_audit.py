@@ -175,6 +175,25 @@ async def test_query_sees_buffered_records_without_flushing(
     assert audit._sync_list_day_files() == []
 
 
+async def test_query_where_filter_applies_before_the_limit(
+    hass: HomeAssistant, tmp_path: Any
+) -> None:
+    """Rows the filter rejects do not use up the limit, on disk or in the buffer, so a
+    rare record is still found behind many newer ordinary ones."""
+    audit = await _make_audit(hass, tmp_path)
+    audit.async_log("login_ok", user_id="u1", detail={"new_token": True})
+    for _ in range(3):
+        audit.async_log("login_ok", user_id="u1", detail={"new_token": False})
+    await audit._async_flush()
+    audit.async_log("login_ok", user_id="u2", detail={"new_token": False})
+
+    def signed_in(record: dict[str, Any]) -> bool:
+        return bool((record.get("detail") or {}).get("new_token"))
+
+    results = await audit.async_query(category="login_ok", where=signed_in, limit=1)
+    assert [r["seq"] for r in results] == [1]
+
+
 async def test_call_service_extracts_area_targets(
     hass: HomeAssistant, tmp_path: Any
 ) -> None:

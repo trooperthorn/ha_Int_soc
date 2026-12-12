@@ -26,6 +26,7 @@ from .const import (
     DEFAULT_HEARTBEAT_INTERVAL_SECONDS,
     DEFAULT_DASHBOARD_EDIT_ENABLED,
     DEFAULT_EXTERNAL_CONNECTIONS_ENABLED,
+    DEFAULT_GEO_LOOKUP_ENABLED,
     DEFAULT_HYGIENE_SCAN_YAML_DASHBOARDS,
     DEFAULT_MFA_EXEMPT_DEACTIVATED,
     DEFAULT_MFA_EXEMPT_LOCAL_ONLY,
@@ -113,6 +114,8 @@ class SettingsData(TypedDict):
     # The device SSH account the UniFi controller pushes site-wide.
     ssh_username: str | None
     nvd_lookups_enabled: bool
+    # Off by default: the owner opts in before the DB-IP country file is downloaded (geoip.py).
+    geo_lookup_enabled: bool
     # Phase 1: informational master switch only, does not gate any integration's
     # runtime behavior yet. Server-stamped ISO timestamp of the last change.
     external_connections_enabled: bool
@@ -268,6 +271,7 @@ def default_store_data() -> StoreData:
             ssh_collection_enabled=DEFAULT_SSH_COLLECTION_ENABLED,
             ssh_username=None,
             nvd_lookups_enabled=DEFAULT_NVD_LOOKUPS_ENABLED,
+            geo_lookup_enabled=DEFAULT_GEO_LOOKUP_ENABLED,
             external_connections_enabled=DEFAULT_EXTERNAL_CONNECTIONS_ENABLED,
             external_connections_changed_at=None,
             detection_thresholds={},

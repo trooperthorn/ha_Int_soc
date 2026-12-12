@@ -15,6 +15,8 @@ import {
 import {
   DashboardSummary,
   Detection,
+  GeoLayer,
+  GeoSummary,
   RiskResult,
   HaSocUser,
   DeviceOverview,
@@ -28,7 +30,9 @@ import {
   fetchDashboardSummary,
   fetchDashboardDevices,
   fetchDashboardIntegrations,
+  fetchAccessInfo,
   fetchDetections,
+  fetchGeoSummary,
   fetchRisk,
   fetchUsers,
   fetchPeripherals,
@@ -139,7 +143,8 @@ export class HaSocDashboardView extends HaSocCustomizableView {
         gap: 12px;
         margin-bottom: 16px;
       }
-      .donuts-row {
+      .donuts-row,
+      .origins-row {
         display: grid;
         grid-template-columns: repeat(3, 1fr);
         gap: 12px;
@@ -148,9 +153,57 @@ export class HaSocDashboardView extends HaSocCustomizableView {
       @container (max-width: 900px) {
         .row3,
         .row2,
-        .donuts-row {
+        .donuts-row,
+        .origins-row {
           grid-template-columns: 1fr;
         }
+      }
+      .origins-toolbar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        flex-wrap: wrap;
+        margin-bottom: 12px;
+      }
+      .origin-list {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        margin-top: 12px;
+      }
+      .origin-row {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        font-size: 13px;
+      }
+      .origin-row .name {
+        min-width: 120px;
+        font-weight: 600;
+      }
+      .origin-row .bar {
+        flex: 1;
+        height: 8px;
+        border-radius: 4px;
+        background: rgba(var(--rgb-primary-text-color, 0, 0, 0), 0.06);
+        overflow: hidden;
+      }
+      .origin-row .bar > span {
+        display: block;
+        height: 100%;
+        background: var(--primary-color);
+      }
+      .origin-row .count {
+        min-width: 32px;
+        text-align: right;
+        font-variant-numeric: tabular-nums;
+        font-weight: 700;
+      }
+      .origin-note {
+        margin-top: 10px;
+        font-size: 12px;
+        color: var(--secondary-text-color);
       }
 
       .clickable {
@@ -702,10 +755,35 @@ export class HaSocDashboardView extends HaSocCustomizableView {
   @state() private _integrationSearch = "";
   @state() private _integrationSort: SortState | null = null;
   @state() private _integrationPageSize: number | "all" = 10;
+  // Login and threat origins: owner-only, loaded apart from the main fetch so a
+  // non-owner or a failed summary never blanks the dashboard.
+  @state() private _isOwner = false;
+  @state() private _geo: GeoSummary | null = null;
+  @state() private _geoDays: 30 | 90 = 30;
+  @state() private _geoError: string | null = null;
 
   connectedCallback(): void {
     super.connectedCallback();
     this._load();
+    this._loadOrigins();
+  }
+
+  private async _loadOrigins() {
+    const access = await fetchAccessInfo(this.hass).catch(() => ({ is_owner: false }));
+    this._isOwner = !!access.is_owner;
+    if (!this._isOwner) return;
+    // A reply for a period the owner has since changed away from is dropped.
+    const days = this._geoDays;
+    try {
+      const geo = await fetchGeoSummary(this.hass, days);
+      if (days !== this._geoDays) return;
+      this._geo = geo;
+      this._geoError = null;
+    } catch (err: any) {
+      if (days !== this._geoDays) return;
+      this._geo = null;
+      this._geoError = err?.message ?? String(err);
+    }
   }
 
   updated(): void {
@@ -1456,7 +1534,117 @@ export class HaSocDashboardView extends HaSocCustomizableView {
         `,
       },
     ];
+    if (this._isOwner) {
+      sections.push({
+        id: "access_geography",
+        title: "Login and threat origins",
+        render: () => this._renderOrigins(),
+      });
+    }
     return this._renderSections(sections);
+  }
+
+  private _countryName(code: string): string {
+    try {
+      return new Intl.DisplayNames(undefined, { type: "region" }).of(code) ?? code;
+    } catch {
+      return code;
+    }
+  }
+
+  private _renderOriginLayer(title: string, unitLabel: string, layer: GeoLayer) {
+    const max = Math.max(...layer.countries.map((c) => c.count), 1);
+    const notes = [
+      layer.unlocated ? `${layer.unlocated} unlocated` : "",
+      layer.local ? `${layer.local} from the local network` : "",
+    ].filter(Boolean);
+    return html`
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h3>${title}</h3>
+            <div class="metric-context">${unitLabel}</div>
+          </div>
+          <div class="metric-number">${layer.countries.length}</div>
+        </div>
+        ${layer.countries.length === 0
+          ? html`<div class="empty">No located ${title.toLowerCase()} in this period.</div>`
+          : html`<div class="origin-list">
+              ${layer.countries.slice(0, 10).map(
+                (c) => html`<div class="origin-row" title=${c.country}>
+                  <span class="name">${this._countryName(c.country)}</span>
+                  <span class="bar"><span style="width:${(c.count / max) * 100}%"></span></span>
+                  <span class="count">${c.count}</span>
+                </div>`
+              )}
+            </div>`}
+        ${notes.length ? html`<div class="origin-note">${notes.join(" · ")}</div>` : nothing}
+      </div>
+    `;
+  }
+
+  private async _setGeoDays(days: 30 | 90) {
+    this._geoDays = days;
+    this._geo = null;
+    await this._loadOrigins();
+  }
+
+  private _renderOrigins() {
+    const geo = this._geo;
+    return html`
+      <h2 class="section-title">Login and threat origins</h2>
+      <p class="section-subtitle">
+        Countries that sign-ins, failed sign-ins and UniFi threats came from. Visible to the owner
+        only; no address is shown.
+      </p>
+      <div class="origins-toolbar">
+        <span class="metric-context">
+          ${geo && !geo.lookup_enabled
+            ? "Country lookup is off: only UniFi's own threat countries are shown. Turn it on in Settings, Login and Threat Origins."
+            : geo && !geo.database.available
+              ? "Country lookup is on but no database is downloaded yet. Download it in Settings."
+              : "Counts are approximate: VPNs and mobile carriers can place an address in the wrong country."}
+        </span>
+        <select
+          aria-label="Period"
+          .value=${String(this._geoDays)}
+          @change=${(e: Event) =>
+            this._setGeoDays(Number((e.target as HTMLSelectElement).value) === 90 ? 90 : 30)}
+        >
+          <option value="30">Last 30 days</option>
+          <option value="90">Last 90 days</option>
+        </select>
+      </div>
+      ${this._geoError
+        ? html`<div class="empty">Origins could not be loaded: ${this._geoError}</div>`
+        : !geo
+          ? html`<div class="empty">Loading origins…</div>`
+          : html`<div class="origins-row">
+                ${this._renderOriginLayer(
+                  "Sign-ins",
+                  "Countries, counted by user and address per day",
+                  geo.layers.logins_ok
+                )}
+                ${this._renderOriginLayer(
+                  "Failed sign-ins",
+                  "Countries, counted by address per day",
+                  geo.layers.logins_failed
+                )}
+                ${this._renderOriginLayer("UniFi threats", "Countries, counted by event", geo.layers.threats)}
+              </div>
+              ${geo.truncated
+                ? html`<div class="origin-note">
+                    Some older records in this period were not read, so the counts may be low.
+                  </div>`
+                : nothing}
+              ${geo.database.available
+                ? html`<div class="origin-note">
+                    IP geolocation by
+                    <a href=${geo.database.attribution_url} target="_blank" rel="noopener noreferrer">DB-IP</a>
+                    (CC BY 4.0), database ${geo.database.month}.
+                  </div>`
+                : nothing}`}
+    `;
   }
 
   private _renderSecurityCard() {

@@ -28,6 +28,7 @@ from .const import (
     CONF_AUDIT_RETENTION_DAYS,
     CONF_DASHBOARD_EDIT_ENABLED,
     CONF_EXTERNAL_CONNECTIONS_ENABLED,
+    CONF_GEO_LOOKUP_ENABLED,
     CONF_GITHUB_TOKEN,
     CONF_HYGIENE_SCAN_YAML_DASHBOARDS,
     CONF_MFA_EXEMPT_DEACTIVATED,
@@ -396,6 +397,9 @@ def async_register_websocket_api(hass: HomeAssistant) -> None:
         ws_unifi_history_summary,
         ws_unifi_history_threats,
         ws_unifi_history_client,
+        ws_geo_status,
+        ws_geo_update_database,
+        ws_geo_summary,
         ws_unifi_containment_plan,
         ws_unifi_containment_apply,
         ws_unifi_containment_release,
@@ -2945,6 +2949,8 @@ async def ws_settings_get(hass: HomeAssistant, connection, msg: dict) -> None:
         vol.Optional(CONF_SSH_USERNAME): vol.Any(None, vol.All(cv.string, vol.Length(max=64))),
         # Off switch for NVD lookups (consumed by vulns.py).
         vol.Optional("nvd_lookups_enabled"): bool,
+        # Opt-in for the DB-IP country file and lookups (consumed by geoip.py).
+        vol.Optional(CONF_GEO_LOOKUP_ENABLED): bool,
         # Phase 1 informational master switch; external_connections_changed_at is
         # always server-stamped below, never accepted from the client.
         vol.Optional(CONF_EXTERNAL_CONNECTIONS_ENABLED): bool,
@@ -3454,6 +3460,49 @@ def ws_unifi_history_client(hass: HomeAssistant, connection, msg: dict) -> None:
             "events": runtime.unifi_history.client_timeline(mac, limit=msg["limit"]),
         },
     )
+
+
+# Login and threat origins (geoip.py). Owner-only: the summary describes where
+# household members sign in from, even though it carries no address.
+@require_owner
+@websocket_api.websocket_command({vol.Required("type"): "ha_soc/geo/status"})
+@websocket_api.async_response
+async def ws_geo_status(hass: HomeAssistant, connection, msg: dict) -> None:
+    connection.send_result(msg["id"], await _runtime(hass).geoip.async_status())
+
+
+@require_owner
+@websocket_api.websocket_command({vol.Required("type"): "ha_soc/geo/update_database"})
+@websocket_api.async_response
+async def ws_geo_update_database(hass: HomeAssistant, connection, msg: dict) -> None:
+    from .geoip import GeoDatabaseError
+
+    runtime = _runtime(hass)
+    try:
+        status = await runtime.geoip.async_update()
+    except GeoDatabaseError as err:
+        connection.send_error(msg["id"], err.code, str(err))
+        return
+    runtime.audit.async_log(
+        "soc_config_change",
+        user_id=connection.user.id,
+        detail={"action": "geo_database_updated", "month": status["month"], "ranges": status["ranges"]},
+    )
+    connection.send_result(msg["id"], status)
+
+
+@require_owner
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "ha_soc/geo/summary",
+        vol.Optional("days", default=30): vol.All(vol.Coerce(int), vol.In([30, 90])),
+    }
+)
+@websocket_api.async_response
+async def ws_geo_summary(hass: HomeAssistant, connection, msg: dict) -> None:
+    from .geoip import async_build_summary
+
+    connection.send_result(msg["id"], await async_build_summary(_runtime(hass), days=msg["days"]))
 
 
 # Client containment (unifi_containment.py). All four are owner-only: the plan
