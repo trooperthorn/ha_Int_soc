@@ -110,6 +110,7 @@ class UsersManager:
             "local_only": user.local_only,
             "groups": [group.id for group in user.groups],
             "mfa_enabled": bool(mfa_modules),
+            "mfa_modules": sorted(mfa_modules),
             "last_login_at": last_login_at,
             "last_login_ip": last_login_ip,
             "llat_count": llat_count,
@@ -287,6 +288,19 @@ class UsersManager:
         username = credential.data["username"]
         await provider.async_change_password(username, new_password)
         return (True, None)
+
+
+    async def async_reset_mfa(self, user_id: str) -> tuple[list[str] | None, str | None]:
+        """Turn off every MFA module the user has. Returns the module ids and a failure reason."""
+        user = await self.hass.auth.async_get_user(user_id)
+        if user is None:
+            return (None, "user_not_found")
+        if user.system_generated:
+            return (None, "system_user")
+        modules = sorted(await self.hass.auth.async_get_enabled_mfa(user))
+        for module_id in modules:
+            await self.hass.auth.async_disable_user_mfa(user, module_id)
+        return (modules, None)
 
 
 class LiveSessionRegistry:

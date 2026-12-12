@@ -47,6 +47,41 @@ DEFAULT_MFA_GRACE_PERIOD_DAYS = 14
 CONF_MFA_POLICY = "mfa_policy"
 CONF_MFA_GRACE_PERIOD_DAYS = "mfa_grace_period_days"
 
+MFA_SCOPE_ADMINS = "admins"
+MFA_SCOPE_ALL_USERS = "all_users"
+MFA_SCOPES = [MFA_SCOPE_ADMINS, MFA_SCOPE_ALL_USERS]
+DEFAULT_MFA_SCOPE = MFA_SCOPE_ADMINS
+CONF_MFA_SCOPE = "mfa_policy_scope"
+DEFAULT_MFA_EXEMPT_LOCAL_ONLY = False
+CONF_MFA_EXEMPT_LOCAL_ONLY = "mfa_exempt_local_only"
+DEFAULT_MFA_EXEMPT_DEACTIVATED = True
+CONF_MFA_EXEMPT_DEACTIVATED = "mfa_exempt_deactivated"
+MFA_OVERRIDE_EXEMPT = "exempt"
+MFA_OVERRIDE_REQUIRED = "required"
+MFA_OVERRIDES = [MFA_OVERRIDE_EXEMPT, MFA_OVERRIDE_REQUIRED]
+
+# What the sign-in guard accepts and how it reacts; see docs/security.md.
+MFA_METHOD_TOTP_ONLY = "totp_only"
+MFA_METHOD_TOUCH_ONLY = "touch_only"
+MFA_METHOD_EITHER = "either"
+MFA_METHOD_BOTH = "both"
+MFA_METHODS = [MFA_METHOD_TOTP_ONLY, MFA_METHOD_TOUCH_ONLY, MFA_METHOD_EITHER, MFA_METHOD_BOTH]
+MFA_METHODS_NEEDING_KEY = frozenset({MFA_METHOD_TOUCH_ONLY, MFA_METHOD_BOTH})
+DEFAULT_MFA_METHOD = MFA_METHOD_TOTP_ONLY
+CONF_MFA_METHOD = "mfa_method"
+MFA_HARDENING_OFF = "off"
+MFA_HARDENING_PARTIAL = "partial"
+MFA_HARDENING_ENFORCED = "enforced"
+MFA_HARDENING_LEVELS = [MFA_HARDENING_OFF, MFA_HARDENING_PARTIAL, MFA_HARDENING_ENFORCED]
+DEFAULT_MFA_HARDENING = MFA_HARDENING_OFF
+CONF_MFA_HARDENING = "mfa_hardening"
+CONF_YUBICO_CLIENT_ID = "yubico_client_id"
+CONF_YUBICO_API_KEY = "yubico_api_key"
+
+AUDIT_MFA_LOCKOUT = "mfa_lockout"
+AUDIT_MFA_CODE_REUSED = "mfa_code_reused"
+AUDIT_MFA_TOUCH_UNAVAILABLE = "mfa_touch_unavailable"
+
 DEFAULT_AUDIT_RETENTION_DAYS = 90
 DEFAULT_AUDIT_MAX_BYTES = 200 * 1024 * 1024  # 200 MB
 DEFAULT_SCANNER_ENABLED = True
@@ -63,6 +98,9 @@ CONF_DASHBOARD_EDIT_ENABLED = "dashboard_edit_enabled"
 DEFAULT_DASHBOARD_EDIT_ENABLED = False
 CONF_SSH_COLLECTION_ENABLED = "ssh_collection_enabled"
 DEFAULT_SSH_COLLECTION_ENABLED = False
+# opt-in: nothing is downloaded and no address is located until the owner turns it on.
+CONF_GEO_LOOKUP_ENABLED = "geo_lookup_enabled"
+DEFAULT_GEO_LOOKUP_ENABLED = False
 # The site-wide account the controller pushes to every adopted device.
 CONF_SSH_USERNAME = "ssh_username"
 CONF_NVD_API_KEY = "nvd_api_key"
@@ -273,6 +311,7 @@ SECRET_SETTING_KEYS: frozenset[str] = frozenset(
         CONF_SNMP_AUTH_PASSPHRASE,
         CONF_SNMP_PRIV_PASSPHRASE,
         CONF_OBSERVE_INGEST_KEY,
+        CONF_YUBICO_API_KEY,
         # Generated, never accepted from the client; listed here so it is
         # masked in every settings representation like any other secret.
         "ssh_private_key",

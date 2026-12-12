@@ -315,6 +315,78 @@ async def test_scan_reports_disabled_entity_used_by_automation(hass: HomeAssista
     assert item["referenced_by"][0]["kind"] == "automation"
 
 
+def _powercalc_world(hass: HomeAssistant) -> tuple[MockConfigEntry, MockConfigEntry]:
+    """A Powercalc virtual-power entry that stores its own output sensors, both
+    disabled by the user, and a Powercalc group that uses one of them."""
+    hass.states.async_set("light.kitchen", "on")
+    kitchen = MockConfigEntry(
+        domain="powercalc",
+        title="Kitchen",
+        data={
+            "entity_id": "light.kitchen",
+            "name": "Kitchen",
+            "_power_entity": "sensor.kitchen_power",
+            "_energy_entity": "sensor.kitchen_energy",
+        },
+    )
+    kitchen.add_to_hass(hass)
+    registry = er.async_get(hass)
+    for object_id in ("kitchen_power", "kitchen_energy"):
+        registry.async_get_or_create(
+            "sensor",
+            "powercalc",
+            f"uid_{object_id}",
+            suggested_object_id=object_id,
+            config_entry=kitchen,
+            disabled_by=er.RegistryEntryDisabler.USER,
+        )
+    group = MockConfigEntry(
+        domain="powercalc",
+        title="Downstairs",
+        data={"name": "Downstairs", "group_power_entities": ["sensor.kitchen_power"]},
+    )
+    group.add_to_hass(hass)
+    return kitchen, group
+
+
+async def test_scan_skips_entry_own_disabled_outputs(hass: HomeAssistant) -> None:
+    kitchen, group = _powercalc_world(hass)
+
+    # The entry's own disabled outputs are not a broken dependency; the group's
+    # use of one, owned by another entry, still is.
+    [item] = await remap.async_scan_broken_references(hass)
+    assert item["entity_id"] == "sensor.kitchen_power"
+    assert item["status"] == "disabled"
+    assert item["referenced_by"] == [
+        {
+            "kind": "integration",
+            "name": "Downstairs (powercalc)",
+            "entry_id": group.entry_id,
+            "domain": "powercalc",
+            "location": "data.group_power_entities[0]",
+        }
+    ]
+
+    # Find-references and the rewrite still cover the entry's own outputs.
+    report = await remap.async_find_references(hass, "sensor.kitchen_energy")
+    [own] = report["integration"]
+    assert own["id"] == kitchen.entry_id
+    assert own["locations"] == [
+        {"path": ["data", "_energy_entity"], "label": "data._energy_entity", "rewritable": True}
+    ]
+    hass.states.async_set("sensor.kitchen_energy_kwh", "0")
+    with patch.object(hass.config_entries, "async_schedule_reload"):
+        await remap.async_rewrite_entry_reference(
+            hass,
+            kitchen.entry_id,
+            ["data", "_energy_entity"],
+            "sensor.kitchen_energy",
+            "sensor.kitchen_energy_kwh",
+            backup_acknowledged=True,
+        )
+    assert kitchen.data["_energy_entity"] == "sensor.kitchen_energy_kwh"
+
+
 # Alarmo storage ---------------------------------------------------------------
 
 
@@ -462,6 +534,17 @@ async def test_health_alarm_area_that_cannot_trigger_is_high(
     stored = health._store.data["misconfig_findings"]
     assert stored["misconfig:storage_entity_references:alarmo"]["status"] == "resolved"
     assert stored["misconfig:integration_entity_references"]["status"] == "resolved"
+
+
+async def test_health_counts_only_references_owned_by_another_entry(
+    hass: HomeAssistant, health: IntegrationHealth
+) -> None:
+    _powercalc_world(hass)
+
+    [finding] = await health._check_broken_entity_references()
+    assert finding["check"] == "integration_entity_references"
+    assert finding["summary"].startswith("1 entity_id(s) (0 missing, 1 disabled)")
+    assert [b["entity_id"] for b in finding["detail"]["broken"]] == ["sensor.kitchen_power"]
 
 
 async def test_health_dead_alarmo_reference_only_in_disabled_items_is_medium(

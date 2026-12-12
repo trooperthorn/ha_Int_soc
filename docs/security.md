@@ -87,7 +87,82 @@ In the frontend, owner flags and disabled buttons are cosmetic and only prevent 
 
 `async_update_user` refuses to deactivate the owner as defense in depth for callers outside websocket_api. `async_delete_user` guards the owner and self-deletion, because core's `async_remove_user` does not block removing the owner, which would leave the instance with no owner at all. `async_set_password` mirrors core's `admin_change_password`: owner-only, and the check must not be weakened. A password reset revokes the target's interactive sessions by default; whoever held the old password must be signed out or the reset changes nothing for an attacker with a live session; long-lived tokens are spared, and opting out is explicit via `revoke_sessions: false` (work item 4.12). The in-panel password field is a real masked input, never a plain-text browser dialog.
 
-The MFA policy never evaluates the owner: core refuses to deactivate the owner (`async_deactivate_user` raises `ValueError`), and locking out the one account that manages the install would be a self-inflicted outage. `_is_noncompliant` treats a missing `mfa_assessable` field as True; failing open would widen the exemption to every stale payload, and the D-18 exemption applies only when users.py positively established that every credential comes from a non-homeassistant provider.
+### Multi-factor sign-in
+
+Home Assistant owns the second factor: `TotpAuthModule` keeps the secrets, the enrollment flow, the translations and the storage, and core's login flow asks for a code only because the user is enrolled there. `mfa_guard.py` wraps that live module's `async_validate` and adds three things: a sign-in method, code reuse protection and a lockout. It registers no MFA module of its own. Custom integrations load after the login page is already being served, so a module HA SOC registered would be missing for a while at every start, and core signs an account in with its password alone when none of its modules are registered.
+
+The login page has one code box. The method (`mfa_method`) decides what it must contain:
+
+| Method | Input | Account without a YubiKey |
+| --- | --- | --- |
+| `totp_only` (default) | 6 digits | 6 digits |
+| `touch_only` | a touch code | 6 digits |
+| `either` | 6 digits, or a touch code | 6 digits |
+| `both` | 6 digits followed by a touch code | 6 digits |
+
+Every part that is entered must be valid: a right 6-digit code with another person's key is refused under every method. An account with no key keeps using 6 digits so that changing the method locks nobody out, and the MFA policy reports it as missing MFA under `touch_only` and `both`.
+
+Hardening (`mfa_hardening`) applies to every method:
+
+| | `off` (default) | `partial` | `enforced` |
+| --- | --- | --- | --- |
+| 6-digit code used again within 120 seconds | accepted | accepted, reported | refused, reported |
+| 5 wrong codes in a row, counted across login attempts | nothing | reported | code entry locked for 5 minutes, doubling to 60, reported |
+
+- Core accepts a code for about 90 seconds, so the reuse window of 120 seconds covers its whole life. A code counts as used only when the sign-in succeeded. Input is NFKC-normalized first, because core compares codes that way and a full-width copy of a used code would otherwise pass.
+- Attempts made during a lockout are refused without being counted, so they do not extend it. A refused reuse is not counted as a wrong code. A successful sign-in resets the count and the doubling.
+- Used codes, counts and lockouts are kept in memory only. Reloading the integration keeps them, restarting Home Assistant clears them. No code is ever logged or stored.
+- If the guard itself raises an error, core's check of the 6-digit part decides. The guard can fail back to core's behavior, never to less than it.
+
+Limits, all by design or outside HA SOC's reach:
+
+- Until HA SOC has loaded after a restart, and whenever it is disabled, removed or failed, the 6-digit code alone is accepted, whatever the method. `both` is therefore weaker for a short time at each restart. The sign-in never falls back to the password alone.
+- The login page belongs to core. It shows "invalid code" for a refused reuse and during a lockout, with no reason.
+- Under `enforced`, someone who knows a user's password can keep that user's code entry locked. Sessions that are already signed in keep working, and an owner's Reset MFA or a restart clears the lockout. The lockout is reported as high severity because reaching the code step proves the password was right.
+- Core lets any signed-in session turn off or replace its own authenticator app without asking for the password. HA SOC reports a removal (`mfa_removed`) but cannot see that a secret was replaced.
+- Only the authenticator app module is guarded. If `configuration.yaml` also loads core's `notify` MFA module, a user enrolled in it can choose it at sign-in, and no YubiKey, reuse check or lockout applies there. Do not load it on an instance that relies on `touch_only` or `both`.
+- The second factor protects interactive sign-ins. Long-lived access tokens and `trusted_networks` sign-ins do not pass through it.
+
+`ha_soc/users/reset_mfa` is owner-only. It disables every MFA module the account has, removes its YubiKeys, clears its lockout, and by default revokes its interactive sessions, because a lost phone may hold one. Long-lived tokens are kept, as after a password reset. Until the user enrolls again, the password alone signs them in. Enrolling your own account from the panel uses core's `auth/setup_mfa` command, and the QR code is shown as an `<img>`, so markup in it cannot run.
+
+### Touch codes
+
+A YubiKey touch types a 44-character one-time code whose first 12 characters are the key's fixed public ID. `yubico_otp.py` sends it to YubiCloud (`api.yubico.com`) for validation. The request carries the client ID, a random nonce, the code and a signature: no user name, no 6-digit code, nothing about the installation beyond its public address. An "OK" reply counts only if its signature, code and nonce all match the request.
+
+| Result | When | Effect |
+| --- | --- | --- |
+| valid | a verified `OK` | the touch part passes |
+| invalid | `BAD_OTP`, a replayed code, or an `OK` that fails verification | refused, counted as a wrong code |
+| unavailable | timeout (5 seconds), network or HTTP error, any other status, rejected or missing credentials | not counted as a wrong code |
+
+When YubiCloud is unavailable:
+
+- `both`: a right 6-digit code alone is accepted.
+- `either`: a touch alone is refused; the user can enter 6 digits instead.
+- `touch_only`: the touch is refused, and that account may use its 6-digit code for the next 10 minutes.
+
+Each sign-in accepted this way raises the high-severity detection `mfa_touch_unavailable`. The trade is deliberate: someone who already has the password and a current 6-digit code, and who can also block Home Assistant's route to YubiCloud, gets past the key. The alternative is an internet outage locking the owner out of their own house.
+
+The stored record of a key is its public ID, label, owner, and added and last-used times, none of which can produce a code. A key belongs to one account, and adding one requires a live touch that YubiCloud accepts, so a public ID alone cannot be registered. Users with panel access manage their own keys; only the owner manages anyone else's. The API key lives in the secret store like every other credential. Settings refuses a method that needs touch codes until the saved credentials have been tested.
+
+### MFA policy
+
+`mfa_policy.mfa_state` gives one answer per account, and Repairs, risk scoring, the dashboard, the Users table and enforcement all use it. The first matching row applies:
+
+| State | When |
+| --- | --- |
+| `enrolled` | MFA is on, and the account has a YubiKey if the method is `touch_only` or `both` |
+| `not_assessable` | every credential comes from a non-homeassistant provider (D-18) |
+| `missing` | the owner |
+| `exempt` or `missing` | the per-account override, `exempt` or `required` |
+| `exempt` | the account is deactivated and `mfa_exempt_deactivated` is on (the default) |
+| `exempt` | a local-only account that is not an administrator, and `mfa_exempt_local_only` is on |
+| `out_of_scope` | not an administrator, and `mfa_policy_scope` is `admins` (the default) |
+| `missing` | everything else |
+
+An override exists only for a local-only or deactivated account and counts only while that holds, so an exemption lapses by itself when the account gains remote access or is reactivated. The local-only switch does not cover administrators; exempting one takes an explicit override. A missing `mfa_assessable` field counts as assessable, because failing open would widen the exemption to every stale record.
+
+The owner is reported when MFA is missing but never deactivated: core refuses to deactivate the owner (`async_deactivate_user` raises `ValueError`), and locking out the one account that manages the install would be a self-inflicted outage. Deactivated accounts are never acted on either. The grace period starts again for everyone when the policy changes to `auto_deactivate`, the scope widens to all users, or the method starts to require a key, so no account is deactivated over time that passed under a looser policy.
 
 ### Entity attributes
 
@@ -392,7 +467,9 @@ Entity ReMap backups are written 0o600 in a 0o700 directory (re-chmodding a wide
 
 ### Data disclosure
 
-The CVE correlation pass sends device manufacturer and model strings from the device registry to NIST's NVD over HTTPS, together with the optional API key. Nothing else leaves the instance. The pass is on by default, disclosed in the Settings tab, and switched off by `nvd_lookups_enabled` (D-12, work plan item 4.9).
+The CVE correlation pass sends device manufacturer and model strings from the device registry to NIST's NVD over HTTPS, together with the optional API key. Nothing else from the device registry leaves the instance. The pass is on by default, disclosed in the Settings tab, and switched off by `nvd_lookups_enabled` (D-12, work plan item 4.9).
+
+The Login and threat origins lookup downloads DB-IP's public IP-to-Country Lite file from `download.db-ip.com` over HTTPS, and only when the owner has turned on `geo_lookup_enabled` and presses Download in Settings. The request carries no household address and no record data, only Home Assistant's standard User-Agent from the instance's public address; every lookup runs locally against the packed table in `<config>/ha_soc/` (mode 0600). The summary that uses it is owner-only and returns country codes and counts, never an address, and no country is stored on a detection, audit record, event or syslog line (geoip.py).
 
 ## Redaction rules
 
@@ -453,6 +530,9 @@ Client containment (`unifi_containment.py`, 2026-12-07) is the one write path th
 
 Each rule's dominant false-positive shape, so an analyst knows how to sanity-check the alert:
 
+- `mfa_lockout`, `mfa_code_reused`: a phone whose clock is wrong produces a run of wrong codes, and a password manager that fills the code for a second tab reuses one.
+- `mfa_removed`: a user who moves to a new phone turns the authenticator app off and on again; an MFA reset by the owner is in the audit log as `mfa_reset`.
+- `mfa_touch_unavailable`: an internet outage, or YubiCloud credentials that were revoked.
 - `brute_force_ip`: a household's shared NAT or a busy guest network racks up failed logins from unrelated people, not one attacker.
 - `success_after_failures`: the owner mistypes their password a few times, then logs in fine; `require_new_token` removes the noisiest sub-case, a background refresh that shared an IP with someone else's failures (D-9, work item 3.8).
 - `new_ip_login`: carrier CGNAT or a VPN hands out a different prefix every session; such a user is flagged for the first `baseline_days_required` days on each prefix, the recorded secure-default trade, because amnesty would also cover an attacker's first login (D-9). Private and unparseable IPs are excluded, an unparseable address counting as private so garbage is never flagged.

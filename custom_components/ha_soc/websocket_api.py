@@ -28,10 +28,16 @@ from .const import (
     CONF_AUDIT_RETENTION_DAYS,
     CONF_DASHBOARD_EDIT_ENABLED,
     CONF_EXTERNAL_CONNECTIONS_ENABLED,
+    CONF_GEO_LOOKUP_ENABLED,
     CONF_GITHUB_TOKEN,
     CONF_HYGIENE_SCAN_YAML_DASHBOARDS,
+    CONF_MFA_EXEMPT_DEACTIVATED,
+    CONF_MFA_EXEMPT_LOCAL_ONLY,
     CONF_MFA_GRACE_PERIOD_DAYS,
+    CONF_MFA_HARDENING,
+    CONF_MFA_METHOD,
     CONF_MFA_POLICY,
+    CONF_MFA_SCOPE,
     CONF_NETSCAN_ENABLED,
     CONF_NETSCAN_EXTRA_NETWORKS,
     CONF_NETSCAN_MAX_CONCURRENCY,
@@ -81,12 +87,20 @@ from .const import (
     CONF_UNIFI_PROTECT_API_KEY,
     CONF_UNIFI_PROTECT_HOST,
     CONF_UNIFI_PROTECT_VERIFY_SSL,
+    CONF_YUBICO_API_KEY,
+    CONF_YUBICO_CLIENT_ID,
     DEFAULT_ACCESS_LEVEL,
     DEFAULT_DASHBOARD_EDIT_ENABLED,
     DEFAULT_SSH_COLLECTION_ENABLED,
     DOMAIN,
+    MFA_HARDENING_LEVELS,
+    MFA_HARDENING_OFF,
+    MFA_METHOD_TOTP_ONLY,
+    MFA_METHODS,
+    MFA_OVERRIDES,
     MFA_POLICY_AUDIT_ONLY,
     MFA_POLICY_AUTO_DEACTIVATE,
+    MFA_SCOPES,
     REDACTED_PLACEHOLDER,
     SECRET_SETTING_KEYS,
     SEVERITY_ORDER,
@@ -107,6 +121,17 @@ from .dashboard_files import (
     DashboardFileError,
 )
 from .detections import THRESHOLD_SPECS, secure_default_thresholds, thresholds
+from .mfa_guard import TOTP_MODULE_ID, parse_code
+from .mfa_policy import (
+    STATE_ENROLLED,
+    STATE_EXEMPT,
+    STATE_MISSING,
+    STATE_NOT_ASSESSABLE,
+    STATE_OUT_OF_SCOPE,
+    mfa_state,
+    override_allowed,
+    restarts_grace,
+)
 from .netscan import validate_max_concurrency as validate_netscan_max_concurrency
 from .netscan import validate_port_list as validate_netscan_port_list
 from .repairs import async_sync_tls_verify_issue
@@ -120,6 +145,14 @@ from .snmp import (
     validate_snmp_username,
 )
 from .unifi_containment import PRESETS as CONTAINMENT_PRESETS
+from .yubico_otp import (
+    Outcome,
+    async_test_credentials,
+    decode_api_key,
+    describe_failure,
+    public_id,
+    valid_client_id,
+)
 
 _LOGGER = logging.getLogger(__name__)
 _SYSLOG_DNS_LABEL = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
@@ -317,6 +350,12 @@ def async_register_websocket_api(hass: HomeAssistant) -> None:
         ws_users_revoke_token,
         ws_users_revoke_all_sessions,
         ws_users_set_password,
+        ws_users_reset_mfa,
+        ws_users_set_mfa_override,
+        ws_mfa_keys_list,
+        ws_mfa_keys_add,
+        ws_mfa_keys_remove,
+        ws_mfa_test_yubicloud,
         ws_sessions_connect,
         ws_sessions_list,
         ws_audit_query,
@@ -358,6 +397,9 @@ def async_register_websocket_api(hass: HomeAssistant) -> None:
         ws_unifi_history_summary,
         ws_unifi_history_threats,
         ws_unifi_history_client,
+        ws_geo_status,
+        ws_geo_update_database,
+        ws_geo_summary,
         ws_unifi_containment_plan,
         ws_unifi_containment_apply,
         ws_unifi_containment_release,
@@ -478,12 +520,23 @@ async def ws_version_get(hass: HomeAssistant, connection, msg: dict) -> None:
     )
 
 
+def _add_mfa_fields(runtime, user: dict[str, Any]) -> None:
+    """Add HA SOC's own view of an account's MFA to a user record."""
+    user["mfa_state"] = mfa_state(runtime.store, user)
+    user["mfa_key_count"] = len(runtime.store.mfa_keys_for(user["id"]))
+    user["mfa_override"] = runtime.store.data["mfa_overrides"].get(user["id"])
+    user["mfa_locked_seconds"] = runtime.mfa_guard.locked_seconds(user["id"])
+
+
 @require_soc_access
 @websocket_api.websocket_command({vol.Required("type"): "ha_soc/users/list"})
 @websocket_api.async_response
 async def ws_users_list(hass: HomeAssistant, connection, msg: dict) -> None:
     runtime = _runtime(hass)
-    connection.send_result(msg["id"], {"users": await runtime.users.async_list_users()})
+    users = await runtime.users.async_list_users()
+    for user in users:
+        _add_mfa_fields(runtime, user)
+    connection.send_result(msg["id"], {"users": users})
 
 
 @require_soc_access
@@ -503,6 +556,7 @@ async def ws_users_detail(hass: HomeAssistant, connection, msg: dict) -> None:
     if detail is None:
         connection.send_error(msg["id"], "not_found", "User not found")
         return
+    _add_mfa_fields(runtime, detail)
     connection.send_result(msg["id"], detail)
 
 
@@ -711,6 +765,232 @@ async def ws_users_set_password(hass: HomeAssistant, connection, msg: dict) -> N
         },
     )
     connection.send_result(msg["id"], {"ok": True, "sessions_revoked": sessions_revoked})
+
+
+@require_owner
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "ha_soc/users/reset_mfa",
+        vol.Required("user_id"): str,
+        # Default True: a lost phone or key may also hold a signed-in session.
+        vol.Optional("revoke_sessions", default=True): bool,
+    }
+)
+@websocket_api.async_response
+async def ws_users_reset_mfa(hass: HomeAssistant, connection, msg: dict) -> None:
+    """Turn off a user's MFA, remove their keys and clear their lockout."""
+    runtime = _runtime(hass)
+    user_id = msg["user_id"]
+    modules, reason = await runtime.users.async_reset_mfa(user_id)
+    if modules is None:
+        connection.send_error(msg["id"], reason or "reset_failed", "Could not reset MFA for this user")
+        return
+    keys_removed = runtime.store.async_remove_mfa_keys(user_id)
+    runtime.mfa_guard.async_clear_user(user_id)
+    sessions_revoked = 0
+    if msg["revoke_sessions"]:
+        sessions_revoked = await runtime.users.async_revoke_interactive_sessions(user_id)
+    runtime.audit.async_log(
+        "user_updated",
+        user_id=connection.user.id,
+        detail={
+            "target_user_id": user_id,
+            "action": "mfa_reset",
+            "modules": modules,
+            "keys_removed": keys_removed,
+            "sessions_revoked": sessions_revoked,
+        },
+    )
+    connection.send_result(
+        msg["id"],
+        {"modules": modules, "keys_removed": keys_removed, "sessions_revoked": sessions_revoked},
+    )
+
+
+@require_owner
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "ha_soc/users/set_mfa_override",
+        vol.Required("user_id"): str,
+        vol.Required("override"): vol.Any(None, vol.In(MFA_OVERRIDES)),
+    }
+)
+@websocket_api.async_response
+async def ws_users_set_mfa_override(hass: HomeAssistant, connection, msg: dict) -> None:
+    runtime = _runtime(hass)
+    user = await runtime.users.async_get_user_detail(msg["user_id"])
+    if user is None:
+        connection.send_error(msg["id"], "user_not_found", "User not found")
+        return
+    # Clearing always works, so an override left from an earlier state can be removed.
+    if msg["override"] is not None and not override_allowed(user):
+        connection.send_error(
+            msg["id"],
+            "override_not_allowed",
+            "Only local-only and deactivated accounts can have an MFA override, never the owner",
+        )
+        return
+    runtime.store.async_set_mfa_override(msg["user_id"], msg["override"])
+    runtime.audit.async_log(
+        "user_updated",
+        user_id=connection.user.id,
+        detail={
+            "target_user_id": msg["user_id"],
+            "action": "mfa_override_changed",
+            "override": msg["override"],
+        },
+    )
+    connection.send_result(msg["id"], {"ok": True})
+
+
+def _mfa_key_target(connection, msg: dict) -> str:
+    """Whose keys a command is about: your own, or anyone's for the owner."""
+    target = msg.get("user_id") or connection.user.id
+    if target != connection.user.id and not connection.user.is_owner:
+        raise Unauthorized
+    return target
+
+
+async def _mfa_keys_payload(runtime, user_id: str) -> dict[str, Any]:
+    settings = runtime.store.settings
+    return {
+        "user_id": user_id,
+        "keys": [
+            {
+                "public_id": key_id,
+                "label": key["label"],
+                "added_at": key["added_at"],
+                "last_used_at": key["last_used_at"],
+            }
+            for key_id, key in runtime.store.mfa_keys_for(user_id).items()
+        ],
+        "method": settings[CONF_MFA_METHOD],
+        "guard_available": runtime.mfa_guard.available,
+        "yubicloud_configured": bool(
+            settings[CONF_YUBICO_CLIENT_ID]
+            and await runtime.secrets.async_get(CONF_YUBICO_API_KEY)
+        ),
+    }
+
+
+@require_soc_access
+@websocket_api.websocket_command(
+    {vol.Required("type"): "ha_soc/mfa/keys/list", vol.Optional("user_id"): str}
+)
+@websocket_api.async_response
+async def ws_mfa_keys_list(hass: HomeAssistant, connection, msg: dict) -> None:
+    target = _mfa_key_target(connection, msg)
+    connection.send_result(msg["id"], await _mfa_keys_payload(_runtime(hass), target))
+
+
+@require_soc_access
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "ha_soc/mfa/keys/add",
+        vol.Required("otp"): vol.All(str, vol.Length(max=100)),
+        vol.Required("label"): vol.All(str, vol.Strip, vol.Length(min=1, max=64)),
+        vol.Optional("user_id"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_mfa_keys_add(hass: HomeAssistant, connection, msg: dict) -> None:
+    """Add a YubiKey after YubiCloud accepts a live touch from it."""
+    runtime = _runtime(hass)
+    target = _mfa_key_target(connection, msg)
+    user = await runtime.users.async_get_user_detail(target)
+    if user is None:
+        connection.send_error(msg["id"], "user_not_found", "User not found")
+        return
+    if TOTP_MODULE_ID not in user["mfa_modules"]:
+        connection.send_error(
+            msg["id"],
+            "authenticator_app_required",
+            "Enroll the authenticator app for this account first",
+        )
+        return
+    totp, touch = parse_code(msg["otp"])
+    if touch is None or totp is not None:
+        connection.send_error(
+            msg["id"], "not_a_touch_code", "That is not a YubiKey touch code. Touch the key once."
+        )
+        return
+    key_id = public_id(touch)
+    holder = runtime.store.data["mfa_touch_keys"].get(key_id)
+    if holder is not None and await hass.auth.async_get_user(holder["user_id"]) is not None:
+        connection.send_error(msg["id"], "key_in_use", "That key is already added to an account")
+        return
+    reply = await runtime.mfa_guard.async_verify_touch(touch)
+    if reply.outcome is not Outcome.VALID:
+        connection.send_error(
+            msg["id"],
+            "touch_code_rejected",
+            "YubiCloud rejected that touch code. Touch the key again."
+            if reply.outcome is Outcome.INVALID
+            else describe_failure(reply.status),
+        )
+        return
+    runtime.store.async_add_mfa_key(key_id, target, msg["label"], dt_util.utcnow().isoformat())
+    runtime.audit.async_log(
+        "user_updated",
+        user_id=connection.user.id,
+        detail={
+            "target_user_id": target,
+            "action": "mfa_key_added",
+            "public_id": key_id,
+            "label": msg["label"],
+        },
+    )
+    connection.send_result(msg["id"], await _mfa_keys_payload(runtime, target))
+
+
+@require_soc_access
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "ha_soc/mfa/keys/remove",
+        vol.Required("public_id"): str,
+        vol.Optional("user_id"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_mfa_keys_remove(hass: HomeAssistant, connection, msg: dict) -> None:
+    runtime = _runtime(hass)
+    target = _mfa_key_target(connection, msg)
+    if not runtime.store.async_remove_mfa_keys(target, msg["public_id"]):
+        connection.send_error(msg["id"], "not_found", "Key not found for this user")
+        return
+    runtime.audit.async_log(
+        "user_updated",
+        user_id=connection.user.id,
+        detail={
+            "target_user_id": target,
+            "action": "mfa_key_removed",
+            "public_id": msg["public_id"],
+        },
+    )
+    connection.send_result(msg["id"], await _mfa_keys_payload(runtime, target))
+
+
+@require_owner
+@websocket_api.websocket_command({vol.Required("type"): "ha_soc/mfa/test_yubicloud"})
+@websocket_api.async_response
+async def ws_mfa_test_yubicloud(hass: HomeAssistant, connection, msg: dict) -> None:
+    runtime = _runtime(hass)
+    reason = await async_test_credentials(
+        hass,
+        runtime.store.settings[CONF_YUBICO_CLIENT_ID],
+        await runtime.secrets.async_get(CONF_YUBICO_API_KEY),
+    )
+    result = {
+        "ok": True,
+        "reachable": reason is None,
+        "error": None if reason is None else describe_failure(reason),
+    }
+    runtime.audit.async_log(
+        "user_updated",
+        user_id=connection.user.id,
+        detail={"action": "connection_test", "service": "yubicloud", "result": result},
+    )
+    connection.send_result(msg["id"], result)
 
 
 @require_soc_access
@@ -1311,6 +1591,7 @@ async def ws_dashboard_summary(hass: HomeAssistant, connection, msg: dict) -> No
     ]
     high_crit_vulns = [f for f in vulns if (f.get("cvss") or 0) >= 7.0]
     active_users = [u for u in users if u.get("is_active")]
+    mfa_states = [mfa_state(runtime.store, user) for user in active_users]
 
     from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 
@@ -1337,8 +1618,9 @@ async def ws_dashboard_summary(hass: HomeAssistant, connection, msg: dict) -> No
                 for band in ("low", "moderate", "high", "critical")
             },
             "mfa_counts": {
-                "enabled": len([u for u in active_users if u.get("mfa_enabled")]),
-                "disabled": len([u for u in active_users if not u.get("mfa_enabled")]),
+                "enabled": mfa_states.count(STATE_ENROLLED),
+                "disabled": mfa_states.count(STATE_MISSING) + mfa_states.count(STATE_OUT_OF_SCOPE),
+                "exempt": mfa_states.count(STATE_EXEMPT) + mfa_states.count(STATE_NOT_ASSESSABLE),
             },
             "detection_severity_counts": {
                 severity: len([d for d in detections if d.get("severity") == severity])
@@ -2557,6 +2839,55 @@ def _snmp_passphrase_change(value: Any) -> str | None:
     return validate_snmp_passphrase(value)
 
 
+def _yubico_client_id(value: Any) -> str | None:
+    text = str(value or "").strip()
+    if not text:
+        return None
+    if not valid_client_id(text):
+        raise vol.Invalid("The YubiCloud client ID is a number")
+    return text
+
+
+def _yubico_api_key(value: Any) -> str:
+    """The key as settings/set accepts it; "" clears and the placeholder means unchanged."""
+    text = str(value or "").strip()
+    if text and text != REDACTED_PLACEHOLDER and decode_api_key(text) is None:
+        raise vol.Invalid("The YubiCloud API key is base64 text; copy it exactly as Yubico shows it")
+    return text
+
+
+async def _mfa_settings_error(
+    hass: HomeAssistant, runtime, changes: dict, secret_changes: dict
+) -> str | None:
+    """Why these sign-in settings cannot be saved, or None.
+
+    Credentials are tested when touch codes are turned on, and when the credentials
+    change while touch codes are in use. Other saves must work during an outage.
+    """
+    current = runtime.store.settings
+    method = changes.get(CONF_MFA_METHOD, current[CONF_MFA_METHOD])
+    hardening = changes.get(CONF_MFA_HARDENING, current[CONF_MFA_HARDENING])
+    if (CONF_MFA_METHOD in changes or CONF_MFA_HARDENING in changes) and (
+        (method, hardening) != (MFA_METHOD_TOTP_ONLY, MFA_HARDENING_OFF)
+        and not runtime.mfa_guard.available
+    ):
+        return "Home Assistant has no authenticator app (TOTP) module loaded, so this has no effect"
+    if method == MFA_METHOD_TOTP_ONLY:
+        return None
+    client_id = changes.get(CONF_YUBICO_CLIENT_ID, current[CONF_YUBICO_CLIENT_ID])
+    api_key = secret_changes.get(
+        CONF_YUBICO_API_KEY, await runtime.secrets.async_get(CONF_YUBICO_API_KEY)
+    )
+    if (
+        current[CONF_MFA_METHOD] != MFA_METHOD_TOTP_ONLY
+        and client_id == current[CONF_YUBICO_CLIENT_ID]
+        and CONF_YUBICO_API_KEY not in secret_changes
+    ):
+        return None
+    reason = await async_test_credentials(hass, client_id, api_key)
+    return None if reason is None else describe_failure(reason)
+
+
 async def _masked_settings(settings: dict, secrets) -> dict:
     """A copy of settings safe to send to the frontend: every secret key is
     present as a redaction placeholder (when set) or "" (when unset), plus a
@@ -2618,6 +2949,8 @@ async def ws_settings_get(hass: HomeAssistant, connection, msg: dict) -> None:
         vol.Optional(CONF_SSH_USERNAME): vol.Any(None, vol.All(cv.string, vol.Length(max=64))),
         # Off switch for NVD lookups (consumed by vulns.py).
         vol.Optional("nvd_lookups_enabled"): bool,
+        # Opt-in for the DB-IP country file and lookups (consumed by geoip.py).
+        vol.Optional(CONF_GEO_LOOKUP_ENABLED): bool,
         # Phase 1 informational master switch; external_connections_changed_at is
         # always server-stamped below, never accepted from the client.
         vol.Optional(CONF_EXTERNAL_CONNECTIONS_ENABLED): bool,
@@ -2627,6 +2960,15 @@ async def ws_settings_get(hass: HomeAssistant, connection, msg: dict) -> None:
         vol.Optional("detection_thresholds"): _detection_thresholds_schema(),
         vol.Optional(CONF_MFA_POLICY): vol.In([MFA_POLICY_AUDIT_ONLY, MFA_POLICY_AUTO_DEACTIVATE]),
         vol.Optional(CONF_MFA_GRACE_PERIOD_DAYS): vol.All(vol.Coerce(int), vol.Range(min=1, max=365)),
+        vol.Optional(CONF_MFA_SCOPE): vol.In(MFA_SCOPES),
+        vol.Optional(CONF_MFA_EXEMPT_LOCAL_ONLY): bool,
+        vol.Optional(CONF_MFA_EXEMPT_DEACTIVATED): bool,
+        # Sign-in guard (mfa_guard.py). A method that uses touch codes is refused until
+        # YubiCloud accepts the saved credentials.
+        vol.Optional(CONF_MFA_METHOD): vol.In(MFA_METHODS),
+        vol.Optional(CONF_MFA_HARDENING): vol.In(MFA_HARDENING_LEVELS),
+        vol.Optional(CONF_YUBICO_CLIENT_ID): _yubico_client_id,
+        vol.Optional(CONF_YUBICO_API_KEY): _yubico_api_key,
         vol.Optional(CONF_SECURITY_SOURCES_ENABLED): {str: bool},
         # None or "" clears a host; API keys use the placeholder-means-unchanged logic below.
         vol.Optional(CONF_UNIFI_NETWORK_HOST): vol.Any(str, None),
@@ -2731,6 +3073,10 @@ async def ws_settings_set(hass: HomeAssistant, connection, msg: dict) -> None:
         }
         validate_write_config(prospective_settings, prospective_write_secrets)
 
+    if error := await _mfa_settings_error(hass, runtime, changes, secret_changes):
+        connection.send_error(msg["id"], "mfa_settings_rejected", error)
+        return
+
     for key, value in secret_changes.items():
         await runtime.secrets.async_set(key, value)
 
@@ -2762,7 +3108,10 @@ async def ws_settings_set(hass: HomeAssistant, connection, msg: dict) -> None:
             changes["external_connections_changed_at"] = dt_util.utcnow().isoformat()
 
     if changes:
+        before = dict(runtime.store.settings)
         runtime.store.async_update_settings(**changes)
+        if restarts_grace(before, runtime.store.settings):
+            runtime.store.async_reset_mfa_grace()
         async_sync_tls_verify_issue(hass, runtime.store.settings)
 
     if any(
@@ -3111,6 +3460,49 @@ def ws_unifi_history_client(hass: HomeAssistant, connection, msg: dict) -> None:
             "events": runtime.unifi_history.client_timeline(mac, limit=msg["limit"]),
         },
     )
+
+
+# Login and threat origins (geoip.py). Owner-only: the summary describes where
+# household members sign in from, even though it carries no address.
+@require_owner
+@websocket_api.websocket_command({vol.Required("type"): "ha_soc/geo/status"})
+@websocket_api.async_response
+async def ws_geo_status(hass: HomeAssistant, connection, msg: dict) -> None:
+    connection.send_result(msg["id"], await _runtime(hass).geoip.async_status())
+
+
+@require_owner
+@websocket_api.websocket_command({vol.Required("type"): "ha_soc/geo/update_database"})
+@websocket_api.async_response
+async def ws_geo_update_database(hass: HomeAssistant, connection, msg: dict) -> None:
+    from .geoip import GeoDatabaseError
+
+    runtime = _runtime(hass)
+    try:
+        status = await runtime.geoip.async_update()
+    except GeoDatabaseError as err:
+        connection.send_error(msg["id"], err.code, str(err))
+        return
+    runtime.audit.async_log(
+        "soc_config_change",
+        user_id=connection.user.id,
+        detail={"action": "geo_database_updated", "month": status["month"], "ranges": status["ranges"]},
+    )
+    connection.send_result(msg["id"], status)
+
+
+@require_owner
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "ha_soc/geo/summary",
+        vol.Optional("days", default=30): vol.All(vol.Coerce(int), vol.In([30, 90])),
+    }
+)
+@websocket_api.async_response
+async def ws_geo_summary(hass: HomeAssistant, connection, msg: dict) -> None:
+    from .geoip import async_build_summary
+
+    connection.send_result(msg["id"], await async_build_summary(_runtime(hass), days=msg["days"]))
 
 
 # Client containment (unifi_containment.py). All four are owner-only: the plan

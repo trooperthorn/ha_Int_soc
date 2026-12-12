@@ -6,7 +6,27 @@ Configuration keys and their consequences, thresholds and defaults, permissions 
 
 `access_level` (`CONF_ACCESS_LEVEL`) is `owner_only` (the default) or `owner_and_admins`; it decides who may reach the panel and its `ha_soc/*` commands at all. The default is the strictest option because a security-posture tool is itself a high-value target, so it starts locked to the owner and must be deliberately opened up, never the other way around. A non-owner admin passes `require_soc_access` only when the setting is explicitly `owner_and_admins`; if the runtime is not reachable yet, the gate fails closed. `ha_soc/access/info` and `ha_soc/version/get` stay on plain `require_admin` so a locked-out admin can find out why and the version shows on the denied screen. The owner-only tiers above that are in `security.md`.
 
-`mfa_policy` is `audit_only` (default) or `auto_deactivate`; `mfa_grace_period_days` defaults to 14. An instance that authenticates entirely through an external SSO or header-auth proxy should keep `audit_only`, because `auto_deactivate` has nothing it can honestly judge there (work item 3.11); users whose credentials all come from a non-homeassistant provider are reported "MFA not assessable" and exempted (D-18).
+`mfa_policy` is `audit_only` (default) or `auto_deactivate`; `mfa_grace_period_days` defaults to 14. `mfa_policy_scope` decides whom it covers. An instance that authenticates entirely through an external SSO or header-auth proxy should keep `audit_only`, because `auto_deactivate` has nothing it can honestly judge there (work item 3.11); users whose credentials all come from a non-homeassistant provider are reported "MFA not assessable" and exempted (D-18). The rules are in `security.md`, "MFA policy".
+
+## Multi-factor sign-in
+
+To set it up:
+
+1. Each user enrolls an authenticator app, in Identity > Users & Access for those who can open HA SOC, or in their Home Assistant profile under Security for everyone else.
+2. For YubiKeys, get a client ID and API key from Yubico (`upgrade.yubico.com/getapikey`, which asks for a touch of a key), enter both in Settings > Multi-Factor Sign-in, and run Test connection. Home Assistant needs outbound HTTPS to `api.yubico.com`.
+3. Add each key in Users & Access. The owner can add keys for accounts that cannot open HA SOC, with the key plugged into the owner's computer.
+4. Choose the sign-in method last. Keep a signed-in session open while you try it from another browser.
+
+Start hardening at `partial` to see what would be blocked, then move to `enforced`.
+
+| Problem | What to do |
+| --- | --- |
+| A user lost a phone or key | Owner: Users & Access > MFA > Reset MFA. The password alone signs them in until they enroll again. |
+| A user is locked out of code entry | Wait, or Reset MFA, or restart Home Assistant. The Users table shows the minutes left. |
+| The owner cannot sign in with a key | Restart Home Assistant. The 6-digit code alone is accepted until HA SOC has loaded. |
+| The owner lost the authenticator app | Nobody else can reset the owner from the panel. With Home Assistant stopped and a backup taken, remove the owner's user ID from `data.users` in `.storage/auth_module.totp`, where core keeps the authenticator app secrets. The password alone then signs the owner in. |
+| YubiCloud credentials must be replaced | Set the method to 6-digit code, save the new client ID and API key, test, then set the method back. |
+| Codes are always wrong | Check the clock on the phone and on the Home Assistant host. |
 
 ## Settings keys
 
@@ -17,7 +37,15 @@ Every setting is edited from the panel's Settings tab; Home Assistant's Configur
 | `audit_retention_days` | 90 | Audit day files older than this are deleted (see Audit retention). |
 | `audit_max_bytes` | 200 MB | Oldest day files are removed while the total exceeds this. |
 | `evidence_retention_days` (`detection_retention_days` on the wire) | 365, range 30 to 3650 | How long resolved detections and resolved or dismissed findings are kept before `async_prune_evidence` prunes them. Open and acknowledged items never expire. Distinct from audit retention. Age is measured from `status_at`, falling back to the record's last activity timestamp for records closed by an older build; a record with no parseable timestamp is kept, because deleting evidence whose age cannot be established would be guessing. The floor of 30 stops an accidental "1" from erasing an incident's evidence trail (work item 3.3, D-6 option (a)). |
+| `mfa_policy`, `mfa_grace_period_days` | `audit_only`, 14 | Whether accounts missing MFA are only reported or also deactivated, and after how many days. |
+| `mfa_policy_scope` | `admins` | `all_users` adds non-administrators to Repairs, the grace period and deactivation. |
+| `mfa_exempt_local_only` | false | Exempts local-only accounts that are not administrators. |
+| `mfa_exempt_deactivated` | true | Off reports deactivated accounts without MFA before anyone reactivates them. |
+| `mfa_method` | `totp_only` | What a sign-in needs: `totp_only`, `touch_only`, `either` or `both`. The last three need tested YubiCloud credentials. |
+| `mfa_hardening` | `off` | `partial` reports code reuse and repeated wrong codes; `enforced` also blocks them. |
+| `yubico_client_id`, `yubico_api_key` | unset (the key is a secret) | YubiCloud credentials for touch codes. |
 | `nvd_lookups_enabled` | on | Whether device manufacturer and model strings are sent to NIST's NVD. When off, no request is made and only the network-free firmware check runs, with a debug log line. Read at scan time with an on-by-default fallback so it works whether or not the key has been persisted yet (D-12 option (a), work plan item 4.9). |
+| `geo_lookup_enabled` | off | Whether the owner may download DB-IP's IP-to-Country Lite file and whether addresses are located for the Login and threat origins section. While off, nothing is downloaded and every lookup returns no country; UniFi's own threat countries still show. The download itself is the Download button in Settings, never automatic. |
 | `nvd_api_key` | unset (secret) | Raises the NVD rate limit from about 5 to about 50 requests per 30 s. |
 | `github_token` | unset (secret) | Enables GitHub provenance lookups; without it `ha_soc/integration_security/refresh` returns a clear no-op reason and every GitHub signal stays "not collected". Raises GitHub's limit from 60 to 5,000 per hour. |
 | `detection_thresholds` | empty | Sparse per-rule overrides `{rule: {param: value}}`, merged per field; effective values are always read through `detections.thresholds()`, so a missing key means secure default, never off. `risk_learning_period_days` (formerly 14) is no longer part of the schema; it was replaced by the two per-rule `learning_days` parameters and a stored value is migrated into both once (work item 3.0, D-9). |

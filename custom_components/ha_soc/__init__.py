@@ -30,6 +30,7 @@ from .crash_forensics import CrashForensics
 from .detections import DetectionEngine
 from .inventory import NetworkInventory
 from .health import IntegrationHealth
+from .mfa_guard import MfaGuard
 from .mfa_policy import async_enforce_mfa_policy
 from .panel import async_register_panel, async_unregister_panel
 from .permissions import PermissionsMatrix
@@ -44,7 +45,7 @@ from .terminal import (
     async_unregister_pairing_service,
 )
 from .repairs import (
-    async_sync_admin_mfa_issues,
+    async_sync_mfa_issues,
     async_sync_stale_token_issues,
     async_sync_tls_verify_issue,
     async_sync_vuln_issues,
@@ -53,6 +54,7 @@ from .risk import RiskEngine
 from .scanner import IntegrationScanner
 from .secrets_store import HaSocSecretStore, async_migrate_legacy_secrets
 from .resource_watchdog import ResourceWatchdog
+from .geoip import GeoCountryDatabase
 from .observe_push import DATA_QUEUE_CARRY, ObservePusher, SnapshotCollector
 from .store import HaSocData
 from .syslog_export import SyslogExporter
@@ -91,6 +93,7 @@ class HaSocRuntimeData:
     users: UsersManager
     live_sessions: LiveSessionRegistry
     audit: AuditLog
+    mfa_guard: MfaGuard
     permissions: PermissionsMatrix
     health: IntegrationHealth
     vulns: DeviceVulnerabilityTracker
@@ -105,6 +108,7 @@ class HaSocRuntimeData:
     observe: ObservePusher
     unifi_history: UniFiHistory
     unifi_monitor: UniFiMonitor
+    geoip: GeoCountryDatabase
     _stopped: bool = field(default=False, init=False, repr=False)
 
     async def async_stop_services(self) -> None:
@@ -217,6 +221,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HaSocConfigEntry) -> boo
         integration_version=str(integration.version) if integration.version else "-",
     )
     audit.async_set_syslog_exporter(syslog)
+    mfa_guard = MfaGuard(hass, store, secrets, audit)
     permissions = PermissionsMatrix(hass, store)
     health = IntegrationHealth(hass, store)
     vulns = DeviceVulnerabilityTracker(hass, store, secrets)
@@ -271,6 +276,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HaSocConfigEntry) -> boo
         users=users,
         live_sessions=live_sessions,
         audit=audit,
+        mfa_guard=mfa_guard,
         permissions=permissions,
         health=health,
         vulns=vulns,
@@ -285,6 +291,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HaSocConfigEntry) -> boo
         observe=observe,
         unifi_history=unifi_history,
         unifi_monitor=unifi_monitor,
+        geoip=GeoCountryDatabase(hass, store),
     )
 
     # Registered before anything starts: core runs these callbacks when this setup
@@ -306,6 +313,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: HaSocConfigEntry) -> boo
         hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP, _async_flush_history_on_stop)
     )
     entry.async_on_unload(lambda: _async_unregister_everything(hass))
+    mfa_guard.async_install()
+    entry.async_on_unload(mfa_guard.async_remove)
 
     async_sync_tls_verify_issue(hass, store.settings)
     await audit.async_start()
@@ -337,7 +346,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HaSocConfigEntry) -> boo
             await risk.async_recompute_all()
             await risk.async_compute_posture()
             user_list = await users.async_list_users()
-            await async_sync_admin_mfa_issues(hass, user_list)
+            await async_sync_mfa_issues(hass, store, user_list)
             await async_sync_stale_token_issues(hass)
             await async_enforce_mfa_policy(store, users, audit, user_list)
         except Exception:  # noqa: BLE001 - never let the analysis loop die silently
