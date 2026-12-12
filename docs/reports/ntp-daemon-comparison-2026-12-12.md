@@ -200,6 +200,16 @@ installed. Read-only except where stated.
   moves to a UniFi destination NAT rule.
 - No client had queried the app in the first fifteen minutes, which fits no
   enforcement being in place yet.
+- After layers 1 and 2 were applied, the `pool.ntp.org` zone first had no `*`
+  record, so Technitium answered NXDOMAIN for `0.pool.ntp.org` and vendor pools
+  such as `2.android.pool.ntp.org`. That leaves pool-based devices with no
+  time source at all, which is worse than no override. With the `*` record
+  added, every pool name tested answers `192.168.30.3` with no AAAA (queried
+  from the 10.x side; the IoT Split Horizon answer was not tested). Any new
+  override zone needs its wildcard in place before it goes live.
+- Within an hour of the wildcard, chrony logged new IoT clients with their real
+  addresses (`192.168.1.57`, `192.168.1.9`, and `192.168.1.7` returning). No
+  Voice, MGMT, Servers, or Guest client had appeared yet.
 - The installed slug differs from the one the Marketplace PR reported
   (`61388add_chrony`). The prefix is derived from the repository URL the
   store was added under; why the two differ is unverified.
