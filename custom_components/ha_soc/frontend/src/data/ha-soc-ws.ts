@@ -517,6 +517,8 @@ export interface HaSocSettings {
   ssh_private_key_set?: boolean;
   // Device manufacturer and model strings go to NIST's NVD only while this is on.
   nvd_lookups_enabled: boolean;
+  // Opt-in: the DB-IP country file is downloaded and addresses located only while this is on.
+  geo_lookup_enabled: boolean;
   // Phase 1 informational master switch only; does not gate any integration's
   // runtime behavior yet. changed_at is server-stamped, never client-set.
   external_connections_enabled: boolean;
@@ -1869,6 +1871,45 @@ export const testTechnitiumConnection = (hass: HomeAssistant) =>
 
 export const testYubicloudConnection = (hass: HomeAssistant) =>
   ws<ConnectionTestResult>(hass, { type: "ha_soc/mfa/test_yubicloud" });
+
+// Login and threat origins (geoip.py); see docs/protocol.md. All three are owner-only.
+export interface GeoDatabaseStatus {
+  enabled: boolean;
+  available: boolean;
+  month: string | null;
+  updated_at: string | null;
+  ranges: number;
+  attribution: string;
+  attribution_url: string;
+}
+
+export interface GeoLayer {
+  // address_days: distinct address (and user) per day; events: one per UniFi threat.
+  unit: "address_days" | "events";
+  countries: { country: string; count: number }[];
+  unlocated: number;
+  local: number;
+  total: number;
+}
+
+export interface GeoSummary {
+  days: number;
+  since: string;
+  lookup_enabled: boolean;
+  database: GeoDatabaseStatus;
+  // True when an audit query reached its limit, so older records in the window are missing.
+  truncated: boolean;
+  layers: { logins_ok: GeoLayer; logins_failed: GeoLayer; threats: GeoLayer };
+}
+
+export const fetchGeoStatus = (hass: HomeAssistant) =>
+  ws<GeoDatabaseStatus>(hass, { type: "ha_soc/geo/status" });
+
+export const updateGeoDatabase = (hass: HomeAssistant) =>
+  ws<GeoDatabaseStatus>(hass, { type: "ha_soc/geo/update_database" });
+
+export const fetchGeoSummary = (hass: HomeAssistant, days: 30 | 90) =>
+  ws<GeoSummary>(hass, { type: "ha_soc/geo/summary", days });
 
 export interface ProbeRestartResult {
   ok: boolean;

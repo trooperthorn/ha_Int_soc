@@ -7,11 +7,13 @@ import {
   ConnectionTestResult,
   DetectionThresholdTable,
   DiscoveredCandidate,
+  GeoDatabaseStatus,
   HaSocSettings,
   UniFiThreatIgnoreRule,
   SecurityOverview,
   discoverContainerCandidates,
   fetchDetectionThresholds,
+  fetchGeoStatus,
   fetchSecurityHealth,
   fetchSettings,
   ProbeRestartResult,
@@ -22,6 +24,7 @@ import {
   testUnifiNetworkConnection,
   testUnifiProtectConnection,
   testYubicloudConnection,
+  updateGeoDatabase,
   updateSettings,
 } from "../data/ha-soc-ws";
 
@@ -121,6 +124,7 @@ export class HaSocSettingsView extends LitElement {
       } catch {
         this._thresholds = null;
       }
+      await this._loadGeo();
     } catch (err: any) {
       // fetchSettings failing must not be swallowed; the page has nothing to show without it.
       this._error = err?.message ?? String(err);
@@ -435,6 +439,89 @@ export class HaSocSettingsView extends LitElement {
         </button>
         ${resultHtml}
       </div>
+    `;
+  }
+
+  // Country lookup database (geoip.py): status line plus an owner-triggered download.
+  @state() private _geoStatus: GeoDatabaseStatus | null = null;
+  @state() private _geoBusy = false;
+  @state() private _geoError: string | null = null;
+
+  private async _loadGeo() {
+    // Isolated like the cards above: a failure only hides the status line.
+    try {
+      this._geoStatus = await fetchGeoStatus(this.hass);
+    } catch {
+      this._geoStatus = null;
+    }
+  }
+
+  private async _setGeoLookup(enabled: boolean) {
+    await this._update("geo_lookup_enabled", enabled);
+    await this._loadGeo();
+  }
+
+  private async _downloadGeoDatabase() {
+    this._geoBusy = true;
+    this._geoError = null;
+    try {
+      this._geoStatus = await updateGeoDatabase(this.hass);
+    } catch (e: any) {
+      this._geoError = e?.message ?? String(e);
+    } finally {
+      this._geoBusy = false;
+    }
+  }
+
+  private _renderGeoCard(s: HaSocSettings) {
+    const status = this._geoStatus;
+    const database = status?.available
+      ? `${status.month}, ${status.ranges.toLocaleString()} IPv4 ranges` +
+        (status.updated_at ? `, downloaded ${formatTimestamp(status.updated_at)}` : "")
+      : "Not downloaded";
+    return html`
+      <details class="card" ?open=${this._isOpen("geo-lookup")} @toggle=${(e: Event) => this._onToggle("geo-lookup", e)}>
+        <summary class="card-summary"><h3>Login and Threat Origins</h3></summary>
+        <p class="muted" style="margin-top:-8px;font-size:12.5px;">
+          <span class="tag cosmetic">approximate</span> Shows, on the Overview and to the owner
+          only, which countries sign-ins, failed sign-ins and UniFi threats come from. Countries
+          come from a database of address ranges: VPNs, mobile carriers and relays often place an
+          address in the wrong country.
+        </p>
+        <label class="settings-row">
+          <span>
+            Locate addresses with the DB-IP country database
+            <span class="muted" style="display:block;font-size:11.5px;"
+              >Off by default. While on, HA SOC downloads DB-IP's free monthly IP-to-Country Lite
+              file from download.db-ip.com when you press Download, and looks up countries on this
+              instance. No address is ever sent anywhere. Turning this off stops every lookup.</span
+            >
+          </span>
+          <input
+            type="checkbox"
+            .checked=${s.geo_lookup_enabled}
+            @change=${(e: Event) => this._setGeoLookup((e.target as HTMLInputElement).checked)}
+          />
+        </label>
+        <div class="settings-row">
+          <span>Database: ${database}</span>
+          <button
+            class="ha-btn"
+            ?disabled=${!s.geo_lookup_enabled || this._geoBusy}
+            @click=${() => this._downloadGeoDatabase()}
+          >
+            ${this._geoBusy ? "Downloading…" : status?.available ? "Refresh" : "Download"}
+          </button>
+        </div>
+        ${this._geoError
+          ? html`<p style="color:var(--status-critical);font-size:12.5px;">&#x2717; ${this._geoError}</p>`
+          : html``}
+        <p class="muted" style="font-size:11.5px;">
+          IP geolocation by
+          <a href="https://db-ip.com" target="_blank" rel="noopener noreferrer">DB-IP</a>, licensed
+          under CC BY 4.0. Refresh monthly to keep it current.
+        </p>
+      </details>
     `;
   }
 
@@ -1066,6 +1153,8 @@ export class HaSocSettingsView extends LitElement {
           !!s.nvd_api_key_set
         )}
       </details>
+
+      ${this._renderGeoCard(s)}
 
       ${this._renderThresholdsCard(s)}
 
