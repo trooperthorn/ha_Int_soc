@@ -211,7 +211,8 @@ async def call(hass: HomeAssistant, user, handler, **fields: Any) -> tuple[Any, 
     connection.user = user
     message = {"id": 1, "type": handler._ws_command, **fields}
     handler(hass, connection, handler._ws_schema(message) if handler._ws_schema else message)
-    await hass.async_block_till_done()
+    # async_response runs the handler as a background task.
+    await hass.async_block_till_done(wait_background_tasks=True)
     if connection.async_handle_exception.called:
         raise connection.async_handle_exception.call_args[0][1]
     if connection.send_error.called:
