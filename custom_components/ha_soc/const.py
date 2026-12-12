@@ -98,6 +98,9 @@ CONF_DASHBOARD_EDIT_ENABLED = "dashboard_edit_enabled"
 DEFAULT_DASHBOARD_EDIT_ENABLED = False
 CONF_SSH_COLLECTION_ENABLED = "ssh_collection_enabled"
 DEFAULT_SSH_COLLECTION_ENABLED = False
+# opt-in: nothing is downloaded and no address is located until the owner turns it on.
+CONF_GEO_LOOKUP_ENABLED = "geo_lookup_enabled"
+DEFAULT_GEO_LOOKUP_ENABLED = False
 # The site-wide account the controller pushes to every adopted device.
 CONF_SSH_USERNAME = "ssh_username"
 CONF_NVD_API_KEY = "nvd_api_key"
