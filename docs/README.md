@@ -35,4 +35,5 @@ One line per document, stating what it is responsible for, so a reader knows whe
 - `TRANSPORT-SECURITY-MIGRATION.md`: the accepted current transport state, the migration sequence to TLS, and syslog modes.
 - `PKI-CERTIFICATE-TEMPLATE-SECURITY-RESEARCH.md`: deferred PKI and certificate template research, the questions a later design must answer, and required outputs.
 - `HACS-Takeover-Feasibility-Report.md`: whether HA SOC should absorb HACS's ingestion and upgrade role, with the recommendation and open questions.
+- `reports/ntp-daemon-comparison-2026-12-12.md`: NTP daemon comparison for sync-status and client logging, the chrony app fork recommendation, and the forced-NTP design for the 192.168 networks.
 - `UPSTREAM-CORE-PROPOSAL.md`: the draft proposal to Home Assistant core for observable authentication and authorization events (D-22), for owner review only.
