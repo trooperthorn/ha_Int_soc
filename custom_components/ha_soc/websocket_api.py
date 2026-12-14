@@ -19,7 +19,7 @@ from homeassistant.exceptions import Unauthorized
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 
-from . import config_ledger, dashboard_files, ssh_devices, terminal
+from . import config_ledger, dashboard_files, grc_controls, ssh_devices, terminal
 from .const import (
     ACCESS_LEVEL_OWNER_AND_ADMINS,
     ACCESS_LEVEL_OWNER_ONLY,
@@ -393,6 +393,7 @@ def async_register_websocket_api(hass: HomeAssistant) -> None:
         ws_ssh_run,
         ws_unifi_ledger_get,
         ws_unifi_ledger_accept,
+        ws_grc_controls,
         ws_unifi_network_references,
         ws_unifi_history_summary,
         ws_unifi_history_threats,
@@ -1045,6 +1046,24 @@ async def ws_audit_query(hass: HomeAssistant, connection, msg: dict) -> None:
         limit=msg.get("limit", 200),
     )
     connection.send_result(msg["id"], {"events": records})
+
+
+@require_soc_access
+@websocket_api.websocket_command({vol.Required("type"): "ha_soc/grc/controls"})
+@websocket_api.async_response
+async def ws_grc_controls(hass: HomeAssistant, connection, msg: dict) -> None:
+    """Run every automated control check. Read-only; results carry counts, not records."""
+    runtime = _runtime(hass)
+    inputs = await grc_controls.async_collect_inputs(hass, runtime)
+    results = grc_controls.evaluate(inputs)
+    connection.send_result(
+        msg["id"],
+        {
+            "evaluated_at": inputs["now"].isoformat(),
+            "summary": grc_controls.summarize(results),
+            "controls": results,
+        },
+    )
 
 
 @require_soc_access

@@ -28,6 +28,27 @@ References: [NIST SP 800-53 Release 5.2.0](https://csrc.nist.gov/pubs/sp/800/53/
 | Threat model and incident-oriented detections | RA-3, IR-4-IR-6, IR-8 | CC3.2, CC7.3-CC7.5 | Documented; org must exercise and retain incident evidence |
 | Backup/recovery and operational availability findings | CP-2, CP-4, CP-9, CP-10, SI-13 | A1.1-A1.3, CC7.4 | Advisory/partial; perform restore and failover tests |
 
+## Automated control checks
+
+Compliance > Controls in the panel (`ha_soc/grc/controls`) runs these checks
+on demand. Each one reads state HA SOC already keeps and returns pass, fail,
+partial or not assessed with the evidence it used. A pass supports one part of
+a control. It is not an assessment of the whole control. The table is rendered
+from `custom_components/ha_soc/grc_controls.py`, and a test fails when it
+falls out of step.
+
+<!-- grc-catalog:start -->
+| Control | Title | SOC 2 | Automated check |
+|---|---|---|---|
+| IA-2(1) | Multi-factor authentication for privileged accounts | CC6.1 | Fails if any active owner or administrator has no MFA; partial if one cannot be assessed |
+| AC-2(3) | Disable inactive accounts | CC6.2 | Fails if an active non-owner account has not signed in for 90 days |
+| IA-5 | Authenticator management (long-lived token age) | CC6.1 | Fails if any account holds a long-lived access token 365 days old or older |
+| AU-9 | Protection of audit information | CC7.2 | Fails unless the local audit hash chain verifies end to end |
+| AU-9(2) | Store audit records on a separate system | CC7.2, CC6.6 | Fails with Syslog export off; partial over UDP, TCP or unverified TLS |
+| CM-6 | Configuration settings baseline (UniFi) | CC7.1, CC8.1 | Fails with no accepted UniFi baseline or any drift; not assessed if the controller cannot be read |
+| RA-5 | Vulnerability remediation within SLA | CC7.1 | Fails if a critical finding is open over 15 days or a high one over 30 |
+<!-- grc-catalog:end -->
+
 ## Priority path to meet and exceed the targets
 
 1. Finish verified TLS for HA, every controller, and Syslog; segment management
