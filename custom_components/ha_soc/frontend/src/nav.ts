@@ -15,10 +15,11 @@ export type SocTab =
   | "entity_map"
   | "dashboard_files"
   | "integration_security"
+  | "grc_controls"
   | "terminal"
   | "settings";
 
-export type SocWorkspace = "overview" | "assets" | "findings" | "identity" | "siem" | "terminal" | "settings";
+export type SocWorkspace = "overview" | "assets" | "findings" | "identity" | "siem" | "compliance" | "terminal" | "settings";
 
 export interface SocWorkspaceDefinition {
   id: SocWorkspace;
@@ -80,6 +81,12 @@ export const SOC_WORKSPACES: SocWorkspaceDefinition[] = [
       { id: "audit", label: "Audit Log" },
       { id: "logs", label: "Logs" },
     ],
+  },
+  {
+    id: "compliance",
+    label: "Compliance",
+    defaultTab: "grc_controls",
+    tabs: [{ id: "grc_controls", label: "Controls" }],
   },
   {
     id: "terminal",

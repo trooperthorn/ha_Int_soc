@@ -1829,6 +1829,29 @@ export const fetchDashboardIntegrations = (hass: HomeAssistant) =>
 export const fetchEntityReliability = (hass: HomeAssistant) =>
   ws<EntityReliabilityReport>(hass, { type: "ha_soc/entity_reliability/list" });
 
+// Mirrors grc_controls.py's evaluate() and summarize().
+export type GrcResult = "pass" | "fail" | "partial" | "not_assessed";
+
+export interface GrcControl {
+  id: string;
+  title: string;
+  soc2: string[];
+  rule: string;
+  open_findings: number;
+  result: GrcResult;
+  summary: string;
+  evidence: Record<string, unknown>;
+}
+
+export interface GrcControlsReport {
+  evaluated_at: string;
+  summary: Record<GrcResult, number>;
+  controls: GrcControl[];
+}
+
+export const fetchGrcControls = (hass: HomeAssistant) =>
+  ws<GrcControlsReport>(hass, { type: "ha_soc/grc/controls" });
+
 export const fetchAccessInfo = (hass: HomeAssistant) =>
   ws<AccessInfo>(hass, { type: "ha_soc/access/info" });
 

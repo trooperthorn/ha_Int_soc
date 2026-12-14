@@ -21,6 +21,7 @@ import "./views/peripherals-view";
 import "./views/network-devices-view";
 import "./views/entity-remap-view";
 import "./views/entity-reliability-view";
+import "./views/grc-controls-view";
 import "./views/entity-map-view";
 import "./views/dashboard-files-view";
 import "./views/integration-security-view";
@@ -505,6 +506,8 @@ export class HaSocPanel extends LitElement {
             <p>Entity Reliability names every unavailable entity with its integration and device, so it is available to the account owner only.</p></div>`;
         }
         return html`<ha-soc-entity-reliability-view .hass=${this.hass}></ha-soc-entity-reliability-view>`;
+      case "grc_controls":
+        return html`<ha-soc-grc-controls-view .hass=${this.hass}></ha-soc-grc-controls-view>`;
       case "entity_map":
         // Canvas view: it owns its own layout, so it does not participate in Customize.
         return html`<ha-soc-entity-map-view .hass=${this.hass}></ha-soc-entity-map-view>`;
