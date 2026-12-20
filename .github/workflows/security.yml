@@ -106,7 +106,7 @@ jobs:
           # No SSH library either: libssh2 arrived once through bat via libgit2.
           docker run --rm --entrypoint /bin/sh "$img" -c '! apk info -e libssh2 && ! apk info -e libgit2'
       - name: Scan installed OS packages
-        uses: anchore/scan-action@27805bf3b4e84b4a5c980df22ed233c00390a439 # v7.4.2
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
         with:
           image: local/ha-soc-terminal:${{ github.sha }}
           fail-build: true
@@ -130,7 +130,7 @@ jobs:
           docker run --rm --entrypoint /bin/sh local/ha-soc-probe:${{ github.sha }} -c 'id ha_soc_snmp >/dev/null'
       # Read-only token and a pinned Grype; HIGH/CRITICAL findings fail the pull request.
       - name: Scan installed OS packages
-        uses: anchore/scan-action@27805bf3b4e84b4a5c980df22ed233c00390a439 # v7.4.2
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
         with:
           image: local/ha-soc-probe:${{ github.sha }}
           fail-build: true
