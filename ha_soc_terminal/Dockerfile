@@ -7,9 +7,9 @@ ARG BUILD_ARCH=amd64
 # The Supervisor CLI, pinned by release and checksum per architecture. It
 # is installed as ha.real; /usr/local/bin/ha is the wrapper that hands it
 # the Supervisor token without exporting it into the shell.
-ARG HA_CLI_VERSION=6.0.0
-ARG HA_CLI_SHA256_AMD64=faab39046723cb68d43e9d5c8ac5a2cf105f3ecb3f5c8a01c0999c2699c56489
-ARG HA_CLI_SHA256_AARCH64=514cd052627358d673842e6132d4d0fc88f246c1af767a895c2b529a153c0c59
+ARG HA_CLI_VERSION=6.2.0
+ARG HA_CLI_SHA256_AMD64=ab21ef90a4f3b1f3425a81f10555b87cb94aa6ddc00651924af02f82dd0898a6
+ARG HA_CLI_SHA256_AARCH64=3ab09aeb4d11b359759ce298133de509eeba7e8a02193256652c3e1d6934480f
 
 # The terminal server, the shell, the transcript recorder, and the readers.
 # Nothing that opens a connection to another host is installed; CI asserts
