@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Bumped the Supervisor `ha` CLI from 6.0.0 to 6.2.0 (checksum-pinned per
+  architecture). 6.0.0 was built with Go 1.26.11, whose standard library the
+  image scan flags for six High advisories published after 2026-12-15
+  (CVE-2026-97044, CVE-2026-97047, CVE-2026-97048, GO-2026-7037,
+  GO-2026-7051, GO-2026-7052); 6.2.0 is built with Go 1.26.12, which fixes
+  them. No `.grype.yaml` entry was added. 6.1.0 added an interactive
+  `ha repl` prompt; it talks to the same Supervisor endpoint as every other
+  `ha` command.
+
 - Bumped the Supervisor `ha` CLI from 5.5.0 to 6.0.0 (checksum-pinned per
   architecture). 5.5.0 was built with Go 1.26.7 and carried
   golang.org/x/net 0.55.0 and golang.org/x/text 0.37.0, which the image scan
