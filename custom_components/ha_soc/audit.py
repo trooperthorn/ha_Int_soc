@@ -335,6 +335,8 @@ IMMEDIATE_FLUSH_CATEGORIES = frozenset(
         "user_removed",
         "soc_config_change",
         "dashboard_file_write",
+        "access_policy_write",
+        "access_policy_applied",
         "unifi_config_drift",
         "ssh_device_command",
         "ssh_key_change",

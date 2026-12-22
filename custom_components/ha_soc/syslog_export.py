@@ -55,6 +55,8 @@ _HEADER_SAFE = re.compile(r"[^\x21-\x7e]")
 _CEF_EVENT_ID_UNSAFE = re.compile(r"[^A-Za-z0-9_.:-]")
 
 _CEF_EVENT_NAMES = {
+    "access_policy_write": "Access Policy File Written",
+    "access_policy_applied": "Access Policy Applied",
     "dashboard_file_write": "Dashboard File Written",
     "unifi_config_drift": "UniFi Configuration Drift",
     "ssh_device_command": "Device SSH Command Run",
@@ -134,6 +136,8 @@ _CEF_HIGH_7 = {
     "user_removed",
 }
 _CEF_MEDIUM_5 = {
+    "access_policy_write",
+    "access_policy_applied",
     "audit_head_rebuilt",
     "dashboard_file_write",
     "ssh_device_command",
