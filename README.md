@@ -148,6 +148,15 @@ URL a parser actually needs stays visible.
   is never misread as misconfiguration, findings you confirmed survive a
   pass that could not see their evidence, and a check that could not
   evaluate says so instead of going quiet.
+- **Kiosks & Access File**: an owner-only section of Users & Access that reads
+  `ha_soc/access.yaml`, a list of kiosks and account settings. Each kiosk gets
+  its own local-only account without administrator rights and signs in either
+  from one exact address (Home Assistant's `trusted_networks` provider) or with
+  a generated password. Saving the file changes nothing: HA SOC lists the
+  differences, and only the owner can apply them. The file cannot change the
+  owner or grant administrator rights. Address sign-in needs one line in
+  `configuration.yaml` and a restart, both done by you. See docs/operations.md,
+  "Access file".
 - **Crash Forensics**: a heartbeat file plus a clean-stop marker notice
   when the previous run stopped uncleanly (a silent host hang, not a
   logged Core crash), and auto-collect the previous boot's journal tail,

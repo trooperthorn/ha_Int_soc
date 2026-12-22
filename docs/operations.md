@@ -387,3 +387,60 @@ views:
 The user id is the one shown on the Users tab. The Dashboard Editor
 integration (trooperthorn/ha_int_dashboard_editor) makes the same edit
 through Home Assistant's own view editor and commits it back to the file.
+
+## Access file
+
+`<config>/ha_soc/access.yaml` lists kiosks and account settings. The owner edits it under Identity, Users & Access, Kiosks & Access File, or with any editor. Nothing changes until the owner applies the listed changes there.
+
+```yaml
+version: 1
+kiosks:
+  - name: Hall panel
+    user: Hall Kiosk
+    sign_in: trusted_address
+    address: 192.168.1.50
+  - name: Kitchen tablet
+    user: Kitchen Kiosk
+    sign_in: password
+accounts:
+  - user: Guest
+    active: true
+    local_only: true
+    group: read_only
+```
+
+| Key | Consequence |
+| --- | --- |
+| `kiosks[].user` | Account name or id. An account that does not exist is created as local-only in the `users` group. Each kiosk needs its own. |
+| `kiosks[].sign_in` | `trusted_address` signs in from `address` without a password. `password` uses a password generated in the panel. |
+| `kiosks[].address` | One private address. Required for `trusted_address`, refused for `password`. |
+| `accounts[].user` | Account name or id. It must exist, or be a kiosk's account in the same file. |
+| `accounts[].active` | `false` deactivates the account and ends all its sessions and tokens. |
+| `accounts[].local_only` | `true` refuses the account from outside the local network. |
+| `accounts[].group` | `users` or `read_only`. A read-only account cannot control devices. |
+
+A setting that is left out is not changed. Removing an entry does not delete or restore the account; it only stops HA SOC from managing it. Removing a `trusted_address` kiosk ends its passwordless sign-in after the next apply and restart.
+
+### Which sign-in to use
+
+| Kiosk | `sign_in` | Kiosk setting |
+| --- | --- | --- |
+| Kiosk app on the Home Assistant host | `password` | `auth_method: credentials`, with `ha_username` and `ha_password` |
+| Raspberry Pi kiosk | Either; reserve its address in DHCP for `trusted_address` | `auth_method: trusted_networks` or `credentials` |
+| Wall tablet or other browser | Either; reserve its address in DHCP for `trusted_address` | None. For `password`, sign in once on the tablet |
+
+### Turning on address sign-in
+
+1. Apply the file. HA SOC writes `ha_soc/auth_providers.yaml`.
+2. Add the include to `configuration.yaml`, inside the existing `homeassistant:` section if there is one. If that section already has `auth_providers:`, replace it; the review names the providers and networks that the new file does not contain.
+
+   ```yaml
+   homeassistant:
+     auth_providers: !include ha_soc/auth_providers.yaml
+   ```
+
+3. Check the configuration in Developer Tools, then restart Home Assistant. Later changes to the kiosks also need a restart.
+
+To undo it, remove the `auth_providers:` line and restart. Home Assistant then uses its default, password sign-in only. Keep a signed-in owner session open during the first restart.
+
+If the MFA policy is set to deactivate accounts, a kiosk account without a second factor is deactivated after the grace period unless it is exempt. The review warns about this.

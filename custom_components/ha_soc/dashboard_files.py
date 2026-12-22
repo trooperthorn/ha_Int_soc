@@ -239,7 +239,7 @@ def _diagnostic(message: str, mark: Any) -> dict[str, Any]:
     }
 
 
-def _duplicate_key_warnings(content: str) -> list[dict[str, Any]]:
+def duplicate_key_warnings(content: str) -> list[dict[str, Any]]:
     """Duplicate mapping keys, reported the way Home Assistant treats them.
 
     annotatedyaml (the loader core delegates to) logs a warning and keeps the
@@ -299,6 +299,21 @@ def _duplicate_keys_in_node(node: yaml.Node) -> list[dict[str, Any]]:
                     )
                 seen[key] = key_node
     return warnings
+
+
+def include_target(content: str, *keys: str) -> str | None:
+    """The file a nested key is !include'd from, or None when it is not one !include."""
+    try:
+        node = yaml.compose(content, Loader=_TagTolerantLoader)
+    except (yaml.YAMLError, RecursionError):
+        return None
+    for key in keys:
+        if not isinstance(node, yaml.MappingNode):
+            return None
+        node = next((value for name, value in node.value if name.value == key), None)
+    if isinstance(node, yaml.ScalarNode) and node.tag == "!include":
+        return str(node.value)
+    return None
 
 
 def _missing_include_warnings(hass: HomeAssistant, relative: str, content: str) -> list[dict[str, Any]]:
@@ -371,7 +386,7 @@ def _validate_sync(hass: HomeAssistant, relative: str | None, content: str) -> d
         errors.append(_diagnostic("The YAML is nested too deeply to check", None))
 
     if not errors:
-        warnings.extend(_duplicate_key_warnings(content))
+        warnings.extend(duplicate_key_warnings(content))
         if relative is not None:
             warnings.extend(_missing_include_warnings(hass, relative, content))
     return {"valid": not errors, "errors": errors, "warnings": warnings}
