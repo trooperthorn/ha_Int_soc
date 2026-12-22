@@ -5,6 +5,7 @@ import { HaSocCustomizableView } from "../customizable-view";
 import type { LayoutSection } from "../customize";
 import { SortState, sortRows, sortableTh } from "../sortable";
 import "./mfa-panels";
+import "./access-policy-panel";
 import {
   HaSocUser,
   MfaOverride,
@@ -504,6 +505,17 @@ export class HaSocUsersView extends HaSocCustomizableView {
         `,
       },
     ];
+    if (this._isOwner) {
+      sections.push({
+        id: "access_policy",
+        title: "Kiosks & Access File",
+        render: () =>
+          html`<ha-soc-access-policy
+            .hass=${this.hass}
+            @access-policy-applied=${() => this._refreshUsers()}
+          ></ha-soc-access-policy>`,
+      });
+    }
     return this._renderSections(sections);
   }
 }

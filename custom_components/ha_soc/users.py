@@ -6,11 +6,13 @@ from __future__ import annotations
 
 import inspect
 import logging
+import secrets
 import uuid
 from typing import Any
 
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.util import slugify
 import homeassistant.util.dt as dt
 
 try:
@@ -289,6 +291,32 @@ class UsersManager:
         await provider.async_change_password(username, new_password)
         return (True, None)
 
+    async def async_issue_password(self, user_id: str) -> tuple[dict[str, Any] | None, str | None]:
+        """Set a generated password, adding a login when the account has none.
+
+        A replaced password also ends the account's interactive sessions.
+        """
+        user = await self.hass.auth.async_get_user(user_id)
+        if user is None:
+            return (None, "user_not_found")
+        provider = await _async_get_ha_auth_provider(self.hass)
+        password = secrets.token_urlsafe(24)
+        credential = next(
+            (c for c in user.credentials if c.auth_provider_type == "homeassistant"), None
+        )
+        if credential is not None:
+            username = credential.data["username"]
+            await provider.async_change_password(username, password)
+            await self.async_revoke_interactive_sessions(user_id)
+        else:
+            username = slugify(user.name)
+            try:
+                await provider.async_add_auth(username, password)
+            except auth_ha.InvalidUsername:
+                return (None, "username_taken")
+            credential = await provider.async_get_or_create_credentials({"username": username})
+            await self.hass.auth.async_link_user(user, credential)
+        return ({"username": username, "password": password}, None)
 
     async def async_reset_mfa(self, user_id: str) -> tuple[list[str] | None, str | None]:
         """Turn off every MFA module the user has. Returns the module ids and a failure reason."""
