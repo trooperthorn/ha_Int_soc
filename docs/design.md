@@ -658,6 +658,20 @@ The feature is off until the owner turns it on (`dashboard_edit_enabled`, defaul
 
 Every write is audited as `dashboard_file_write` with the path, the operator's stated reason, the byte count, the digests before and after, and the backup path; every refusal is audited as `dashboard_file_denied` with the command, the path as sent, and the refusal code. A rejected path is the record worth keeping and it costs one buffered append. The refusal code is stored under `refusal`, not `code`, because the audit redactor masks a key named `code` (alarm codes).
 
+## Access file
+
+`access_policy.py` compares `<config>/ha_soc/access.yaml` with the accounts on the instance and carries out the difference when the owner says so. It has three separate steps so that no single one is a surprise: `ha_soc/access/save` writes the file and nothing else, `ha_soc/access/get` computes the plan, and `ha_soc/access/apply` carries it out.
+
+The plan is identified by `review_id`, a digest over the file, the resolved kiosks and the actions. Apply recomputes the plan and refuses when the id differs, so a file edited after the review, or an account changed in the meantime, produces a `conflict` and not an unreviewed change. Actions run in order, accounts before the provider file, because the file needs the ids of the accounts just created. If one fails, apply stops, the finished actions are audited, and the next review shows what is left.
+
+Address sign-in is Home Assistant's own `trusted_networks` provider. Core builds its auth providers once, at startup, from `configuration.yaml`, so HA SOC generates `ha_soc/auth_providers.yaml` and the owner includes it. HA SOC does not edit `configuration.yaml` and does not restart Home Assistant. Three properties of the generated file are deliberate:
+
+- The `homeassistant` provider is always listed. An `auth_providers` list without it removes password sign-in for everyone.
+- `trusted_networks` is listed first, with `allow_bypass_login`, so that the login page starts with it for a kiosk. Core hides the provider from every other address (`async_can_start_login`), so other browsers see the password form.
+- Removing the last kiosk rewrites the file with only the `homeassistant` provider. Deleting it would leave a broken `!include` and Home Assistant would not load its configuration.
+
+The provider status compares the running providers with the file. `not_included` means that `configuration.yaml` itself has no `auth_providers: !include ha_soc/auth_providers.yaml`; a `homeassistant:` section that is itself included from another file also reads as `not_included` until the restart makes it `active`.
+
 ## Network integrations
 
 ### UniFi direct API
@@ -777,6 +791,7 @@ Section maps recorded from deleted divider comments:
 
 | File | Sections in order |
 | --- | --- |
+| test_access_policy.py | Owner-only commands; nothing changes before apply; `review_id` conflicts; refused files; the generated provider list loaded by core's auth manager; provider status; one-time kiosk passwords |
 | test_access_control.py | D-23 option (a): owner-only whenever the target is an admin-group user (update, deactivate, delete, revoke_token, revoke_all_sessions), and owner-only outright for entity_remap/apply and permissions/sidebar/push |
 | test_config_hygiene.py | Unknown service references (the recursive walker); unknown device references; unknown area/floor/label references; alert unknown entity/notifier references; person unknown device_tracker; group unknown member; registry tidiness (empty areas/floors); customize blocks; degrade-honestly paths (component not loaded); notify coverage gaps |
 | test_detections_rules.py | 3.1 address-family-aware prefixes; 3.2 bounded disabled_user_activity; 3.3 adjunct: closed episodes stay closed (3.9); 3.8 success_after_failures on new tokens only; 3.6 new_ip_login without amnesty; 3.7 silent seeding pass for off_hours; 3.2/3.0 dormant_revival, mass_entity_burst, token_minting; 3.10 privilege escalation snapshot persists; full pass wiring |

@@ -64,6 +64,29 @@ Both outcomes are audited and flushed immediately: `dashboard_file_write` carrie
 
 What this does not do: it validates YAML syntax, not dashboard semantics, and it never resolves `!include` or `!secret`. A file can therefore be saved that parses and still does not render, which is the same failure a text editor on the host allows and is why the write is backed up rather than blocked.
 
+### Access file
+
+Every `ha_soc/access/*` command is `@require_owner`, whatever the access level, because the file decides which accounts are active and which addresses sign in without a password.
+
+| Property | Enforced by |
+| --- | --- |
+| A changed file has no effect until the owner applies it | Nothing reads the file except the four owner-only commands. |
+| Only the reviewed changes are applied | `review_id`, recomputed at apply time. |
+| The file cannot change the owner or grant administrator rights | The plan refuses both. An administrator can be moved to a lower group. |
+| A kiosk account is local-only and not an administrator | The plan refuses a kiosk that would end up otherwise. |
+| One kiosk, one exact address, one account | The schema refuses networks, host names, public and loopback addresses, and Supervisor's own `172.30.32.0/24`. Trusted proxies are refused because core never signs them in. |
+| A kiosk password is never stored or logged in clear text | It is generated on the server, returned once to the owner, and stored by core as a bcrypt hash. The audit record names the account only. Validation messages never repeat a value from the file. |
+
+What this does not protect against:
+
+- **Address takeover.** Address sign-in trusts the source address and nothing else. A device on the same network segment that takes the kiosk's address gets the kiosk account without a password. Use a DHCP reservation, and put kiosks on a network that other devices cannot join.
+- **App addresses.** Apps get `172.30.33.x` addresses from Docker. HA SOC has no evidence that an app keeps its address across restarts, and another app that receives it gets the kiosk account. The review warns about such an address; use a password for the kiosk app.
+- **A stolen kiosk password.** The kiosk app stores it in its options. The account is local-only, so the password does not work from the internet.
+- **Write access to the configuration directory.** Whoever can write there can edit `configuration.yaml` or `ha_soc/auth_providers.yaml` directly and does not need this feature. The review step stops a changed `access.yaml` only.
+- **Changes made elsewhere.** An account promoted to administrator after the apply keeps its trusted address until the next apply. The `trusted_networks_permissive` health check reports that case as HIGH.
+
+The access audit categories are `access_policy_write` (both digests) and `access_policy_applied` (the actions done and the reason for stopping early, if any). Both are flushed immediately.
+
 ### Cosmetic controls
 
 Everything in permissions.py is cosmetic. Setting a view's `visible` list, flipping `require_admin` / `show_in_sidebar`, or pushing `hiddenPanels` only changes what a user's own frontend renders. None of it is enforced by the backend: any authenticated user can call `lovelace/config` for any dashboard `url_path` and get its full configuration; there is no permission check on that command in core, and nothing in the module changes that. The only real enforcement lever for "should this user reach X" is the admin / non-admin split on the account, handled in users.py. `permissions/sidebar/push` is still an admin acting on another user, so it is audited with the target and the full hidden set. `require_admin=True` on the panel hides it from non-admin sidebars; it never protects data.

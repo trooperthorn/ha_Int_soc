@@ -480,3 +480,11 @@ Dated decisions with the alternative rejected and why. Entries marked "recorded"
 - 2026-12-11. The first version shows ranked country lists, not a world map. Rejected for now: a map, because the current data would shade one to three countries; an SVG map generated at build time is the planned next step once the lists show a wider spread.
 
 - 2026-12-13. GRC begins as read-only automated control checks (`grc_controls.py`, Compliance > Controls) that read state HA SOC already keeps: no store key, no writes, no new entities. Risk register, exceptions with expiry, governance records and the signed runtime evidence pack follow as separate changes. Findings link to controls by stored table rather than by a new field on each finding, so findings written before this change need no migration. The check result reduces the UniFi ledger to "baseline accepted" and a change count, so the firewall map that `unifi_ledger/get` keeps owner-only never reaches an admin through it; the command uses the normal access level. The catalog is Python, not a JSON data file, so the checks and the rows they implement cannot drift apart; the matrix doc embeds the rendered table and a test holds them in step.
+
+## Access file
+
+- 2026-12-22. The access file is applied by the owner after a review (owner decision). Rejected: applying it at every start, because write access to the configuration directory, which several apps have, would then be the ability to change accounts.
+- 2026-12-22. HA SOC generates `ha_soc/auth_providers.yaml` and the owner includes it. Rejected: editing `configuration.yaml`, because a wrong edit there can stop Home Assistant from loading its configuration or lock everyone out.
+- 2026-12-22. Kiosks can sign in by exact address or by password, per kiosk (owner decision). The password option exists mainly for the kiosk app, whose container address is not known to be stable.
+- 2026-12-22. The file cannot grant administrator rights. Rejected: allowing it behind the review, because one missed line in a review would create an administrator. Home Assistant's own Users page does this.
+- 2026-12-22. Kiosk passwords are generated and shown once. Rejected: a password in the file, because the file is plain text and is included in backups.

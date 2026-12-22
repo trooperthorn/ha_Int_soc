@@ -18,6 +18,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect, async_dis
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.loader import async_get_integration
 
+from .access_policy import AccessPolicyManager
 from .audit import AuditLog
 from .const import (
     DOMAIN,
@@ -94,6 +95,7 @@ class HaSocRuntimeData:
     live_sessions: LiveSessionRegistry
     audit: AuditLog
     mfa_guard: MfaGuard
+    access_policy: AccessPolicyManager
     permissions: PermissionsMatrix
     health: IntegrationHealth
     vulns: DeviceVulnerabilityTracker
@@ -222,6 +224,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HaSocConfigEntry) -> boo
     )
     audit.async_set_syslog_exporter(syslog)
     mfa_guard = MfaGuard(hass, store, secrets, audit)
+    access_policy = AccessPolicyManager(hass, store, users)
     permissions = PermissionsMatrix(hass, store)
     health = IntegrationHealth(hass, store)
     vulns = DeviceVulnerabilityTracker(hass, store, secrets)
@@ -277,6 +280,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HaSocConfigEntry) -> boo
         live_sessions=live_sessions,
         audit=audit,
         mfa_guard=mfa_guard,
+        access_policy=access_policy,
         permissions=permissions,
         health=health,
         vulns=vulns,
