@@ -18,6 +18,7 @@ from homeassistant.auth.const import GROUP_ID_ADMIN, GROUP_ID_READ_ONLY, GROUP_I
 from homeassistant.auth.providers import homeassistant as auth_ha
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import Unauthorized
+from homeassistant.util.yaml import load_yaml
 from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.ha_soc import access_policy as ap
@@ -26,7 +27,9 @@ from custom_components.ha_soc.const import ACCESS_LEVEL_OWNER_AND_ADMINS, DOMAIN
 
 ISOLATED_CONFIG_DIR = True
 
-TRUSTED = """\
+USER_ID = "0123456789ab4def8123456789abcdef"
+
+ADDRESS_KIOSK = """\
 version: 1
 kiosks:
   - name: Hall panel
@@ -34,7 +37,7 @@ kiosks:
     sign_in: trusted_address
     address: 192.168.50.20
 """
-PASSWORD = """\
+ISSUED_KIOSK = """\
 version: 1
 kiosks:
   - name: Kitchen tablet
@@ -125,7 +128,7 @@ def _audited(entry, category) -> list[dict]:
     ("handler", "payload"),
     [
         (wa.ws_access_policy_get, {}),
-        (wa.ws_access_policy_save, {"content": TRUSTED, "expected_sha256": None}),
+        (wa.ws_access_policy_save, {"content": ADDRESS_KIOSK, "expected_sha256": None}),
         (wa.ws_access_policy_apply, {"review_id": "0" * 64}),
         (wa.ws_access_policy_issue_password, {"kiosk": "Kitchen tablet"}),
     ],
@@ -151,7 +154,7 @@ async def test_no_file_means_no_actions(hass, entry, owner) -> None:
 
 
 async def test_review_changes_nothing_and_apply_does(hass, entry, owner) -> None:
-    _write(hass, TRUSTED)
+    _write(hass, ADDRESS_KIOSK)
     state = await _get(hass, owner)
 
     assert [a["action"] for a in state["actions"]] == ["create_user", "write_auth_providers"]
@@ -169,9 +172,9 @@ async def test_review_changes_nothing_and_apply_does(hass, entry, owner) -> None
 
 
 async def test_apply_refuses_a_plan_that_was_not_reviewed(hass, entry, owner) -> None:
-    _write(hass, TRUSTED)
+    _write(hass, ADDRESS_KIOSK)
     state = await _get(hass, owner)
-    _write(hass, TRUSTED.replace(".20", ".21"))
+    _write(hass, ADDRESS_KIOSK.replace(".20", ".21"))
 
     assert _error(await _apply(hass, owner, state["review_id"])) == ap.ERR_CONFLICT
     assert await _user(hass, "Hall Kiosk") is None
@@ -225,19 +228,19 @@ async def test_an_account_can_be_named_by_id(hass, entry, owner) -> None:
         ("version: 1\naccounts:\n  - user: Guest\n    group: administrators\n", "administrator"),
         ("version: 1\naccounts:\n  - user: Nobody\n    active: false\n", "No account"),
         ("version: 1\naccounts:\n  - user: Twin\n    active: false\n", "More than one"),
-        (TRUSTED.replace("Hall Kiosk", "Admin2"), "administrator"),
-        (TRUSTED.replace("Hall Kiosk", f"'{'0' * 32}'"), "No account"),
-        (TRUSTED + "accounts:\n  - user: Hall Kiosk\n    local_only: false\n", "local-only"),
-        (TRUSTED.replace("192.168.50.20", "192.168.50.0/24"), "one address"),
-        (TRUSTED.replace("192.168.50.20", "8.8.8.8"), "private"),
-        (TRUSTED.replace("192.168.50.20", "172.30.32.2"), "Supervisor"),
-        (TRUSTED.replace("192.168.50.20", "127.0.0.1"), "private"),
-        (TRUSTED.replace("    address: 192.168.50.20\n", ""), "address"),
-        (PASSWORD + "    address: 192.168.50.20\n", "address"),
-        (PASSWORD + "    password: hunter2\n", "password"),
-        (TRUSTED + TRUSTED.split("kiosks:\n")[1], "more than once"),
-        (TRUSTED.replace("version: 1", "version: 2"), "version"),
-        (TRUSTED + "kiosks: []\n", "Duplicate key"),
+        (ADDRESS_KIOSK.replace("Hall Kiosk", "Admin2"), "administrator"),
+        (ADDRESS_KIOSK.replace("Hall Kiosk", f"'{'0' * 32}'"), "No account"),
+        (ADDRESS_KIOSK + "accounts:\n  - user: Hall Kiosk\n    local_only: false\n", "local-only"),
+        (ADDRESS_KIOSK.replace("192.168.50.20", "192.168.50.0/24"), "one address"),
+        (ADDRESS_KIOSK.replace("192.168.50.20", "8.8.8.8"), "private"),
+        (ADDRESS_KIOSK.replace("192.168.50.20", "172.30.32.2"), "Supervisor"),
+        (ADDRESS_KIOSK.replace("192.168.50.20", "127.0.0.1"), "private"),
+        (ADDRESS_KIOSK.replace("    address: 192.168.50.20\n", ""), "address"),
+        (ISSUED_KIOSK + "    address: 192.168.50.20\n", "address"),
+        (ISSUED_KIOSK + "    password: hunter2\n", "password"),
+        (ADDRESS_KIOSK + ADDRESS_KIOSK.split("kiosks:\n")[1], "more than once"),
+        (ADDRESS_KIOSK.replace("version: 1", "version: 2"), "version"),
+        (ADDRESS_KIOSK + "kiosks: []\n", "Duplicate key"),
         ("kiosks: [", ""),
         ("- a\n- b\n", "mapping"),
         ("version: 1\nkiosks: !include other.yaml\n", ""),
@@ -261,20 +264,20 @@ async def test_bad_policy_is_refused(hass, entry, owner, text, expected) -> None
 
 
 async def test_an_error_never_echoes_a_password(hass, entry, owner) -> None:
-    _write(hass, PASSWORD + "    password: hunter2\n")
+    _write(hass, ISSUED_KIOSK + "    password: hunter2\n")
     state = await _get(hass, owner)
     assert "hunter2" not in " ".join(state["errors"])
 
 
 async def test_an_address_that_is_a_trusted_proxy_is_refused(hass, entry, owner) -> None:
     hass.http = MagicMock(trusted_proxies=[ip_network("192.168.50.20/32")])
-    _write(hass, TRUSTED)
+    _write(hass, ADDRESS_KIOSK)
     assert "proxy" in " ".join((await _get(hass, owner))["errors"])
 
 
 async def test_a_symlinked_policy_is_refused(hass, entry, owner, tmp_path) -> None:
     target = tmp_path / "elsewhere.yaml"
-    target.write_text(TRUSTED)
+    target.write_text(ADDRESS_KIOSK)
     path = hass.config.path(*ap.POLICY_FILE.split("/"))
     os.makedirs(os.path.dirname(path), exist_ok=True)
     os.symlink(target, path)
@@ -295,7 +298,7 @@ async def _applied(hass, owner) -> list[dict]:
 async def test_core_accepts_the_generated_file_and_signs_only_the_kiosk_in(
     hass, entry, owner
 ) -> None:
-    _write(hass, TRUSTED)
+    _write(hass, ADDRESS_KIOSK)
     providers = await _applied(hass, owner)
     kiosk = await _user(hass, "Hall Kiosk")
 
@@ -311,15 +314,24 @@ async def test_core_accepts_the_generated_file_and_signs_only_the_kiosk_in(
     assert outcome["data"] == {"user": kiosk.id}
 
 
+@pytest.mark.parametrize("address", ["fd00::50", "fd00::", "192.168.50.20"])
+async def test_core_yaml_loader_reads_the_address_keys(hass, address) -> None:
+    path = _write(hass, ap.render_auth_providers({address: USER_ID}), ap.PROVIDERS_FILE)
+    providers = await hass.async_add_executor_job(load_yaml, path)
+    manager = await auth_manager_from_config(hass, providers, [])
+    trusted = manager.get_auth_providers("trusted_networks")[0]
+    assert trusted.trusted_users == {ip_network(address): [USER_ID]}
+
+
 async def test_removing_the_last_kiosk_keeps_a_loadable_file(hass, entry, owner) -> None:
-    _write(hass, TRUSTED)
+    _write(hass, ADDRESS_KIOSK)
     await _applied(hass, owner)
     _write(hass, "version: 1\n")
     assert await _applied(hass, owner) == [{"type": "homeassistant"}]
 
 
 async def test_provider_status_follows_include_then_restart(hass, entry, owner) -> None:
-    _write(hass, TRUSTED)
+    _write(hass, ADDRESS_KIOSK)
     providers = await _applied(hass, owner)
     assert (await _get(hass, owner))["provider"]["status"] == "not_included"
 
@@ -346,13 +358,13 @@ async def test_providers_that_would_be_dropped_are_named(hass, entry, owner) -> 
         [],
     )
     hass.auth._providers = manager._providers
-    _write(hass, TRUSTED)
+    _write(hass, ADDRESS_KIOSK)
     warnings = " ".join((await _get(hass, owner))["warnings"])
     assert "10.9.0.0/24" in warnings
 
 
 async def test_app_network_address_warns(hass, entry, owner) -> None:
-    _write(hass, TRUSTED.replace("192.168.50.20", "172.30.33.7"))
+    _write(hass, ADDRESS_KIOSK.replace("192.168.50.20", "172.30.33.7"))
     state = await _get(hass, owner)
     assert state["errors"] == []
     assert "app" in " ".join(state["warnings"])
@@ -362,7 +374,7 @@ async def test_mfa_auto_deactivation_is_warned_about(hass, entry, owner) -> None
     entry.runtime_data.store.settings.update(
         mfa_policy="auto_deactivate", mfa_exempt_local_only=False, mfa_policy_scope="all_users"
     )
-    _write(hass, PASSWORD)
+    _write(hass, ISSUED_KIOSK)
     assert "MFA" in " ".join((await _get(hass, owner))["warnings"])
 
 
@@ -381,15 +393,15 @@ async def _save(hass, owner, content, expected) -> MagicMock:
 
 
 async def test_save_creates_then_guards_the_file(hass, entry, owner) -> None:
-    state = _result(await _save(hass, owner, TRUSTED, None))
-    assert state["content"] == TRUSTED
+    state = _result(await _save(hass, owner, ADDRESS_KIOSK, None))
+    assert state["content"] == ADDRESS_KIOSK
     path = hass.config.path(*ap.POLICY_FILE.split("/"))
     assert os.stat(path).st_mode & 0o777 == 0o600
     assert await _user(hass, "Hall Kiosk") is None
 
-    assert _error(await _save(hass, owner, PASSWORD, None)) == ap.ERR_CONFLICT
+    assert _error(await _save(hass, owner, ISSUED_KIOSK, None)) == ap.ERR_CONFLICT
     assert _error(await _save(hass, owner, "version: 1\nx: 1\n", state["sha256"])) == ap.ERR_INVALID
-    assert (await _get(hass, owner))["content"] == TRUSTED
+    assert (await _get(hass, owner))["content"] == ADDRESS_KIOSK
     assert len(_audited(entry, ap.AUDIT_CATEGORY_WRITE)) == 1
 
 
@@ -407,7 +419,7 @@ async def test_issued_password_signs_in_and_rotation_replaces_it(
 ) -> None:
     owner = await hass.auth.async_create_user("Owner", group_ids=[GROUP_ID_ADMIN])
     owner.is_owner = True
-    _write(hass, PASSWORD)
+    _write(hass, ISSUED_KIOSK)
     assert _error(await _issue(hass, owner)) == ap.ERR_NOT_APPLIED
 
     state = await _get(hass, owner)
@@ -432,7 +444,7 @@ async def test_password_refused_when_the_username_is_taken(hass, password_provid
     owner = await hass.auth.async_create_user("Owner", group_ids=[GROUP_ID_ADMIN])
     owner.is_owner = True
     await password_provider.async_add_auth("kitchen_kiosk", "someone-else")
-    _write(hass, PASSWORD)
+    _write(hass, ISSUED_KIOSK)
     state = await _get(hass, owner)
     _result(await _apply(hass, owner, state["review_id"]))
 
@@ -441,6 +453,6 @@ async def test_password_refused_when_the_username_is_taken(hass, password_provid
 
 
 async def test_password_refused_for_unknown_and_trusted_kiosks(hass, entry, owner) -> None:
-    _write(hass, TRUSTED)
+    _write(hass, ADDRESS_KIOSK)
     assert _error(await _issue(hass, owner, "Nope")) == ap.ERR_NOT_FOUND
     assert _error(await _issue(hass, owner, "Hall panel")) == ap.ERR_NOT_FOUND
