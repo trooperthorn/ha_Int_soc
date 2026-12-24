@@ -33,6 +33,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.loader import async_get_integrations
 import homeassistant.util.dt as dt
+from yarl import URL
 
 from .audit import BAN_LOGGER_NAME
 from .config_hygiene import HYGIENE_COULD_NOT_EVALUATE, HygieneResult
@@ -146,6 +147,26 @@ def _new_finding(
 def _capped_detail(key: str, items: list) -> dict:
     """A finding detail carrying at most DETAIL_ITEMS_CAP items under ``key`` plus the honest ``total_count``."""
     return {key: list(items[:DETAIL_ITEMS_CAP]), "total_count": len(items)}
+
+
+def _is_cloud_remote_url(hass: HomeAssistant, url: str) -> bool:
+    """True when url is an https URL on one of this instance's Home Assistant Cloud remote hosts."""
+    if "cloud" not in hass.config.components:
+        return False
+    from homeassistant.components.cloud import CloudNotAvailable, async_remote_ui_urls
+
+    try:
+        remote_urls = async_remote_ui_urls(hass)
+    except CloudNotAvailable:
+        # Signed out, remote access turned off, or no remote domain assigned yet.
+        return False
+    try:
+        parsed = URL(url)
+    except ValueError:
+        return False
+    if parsed.scheme != "https" or not parsed.host:
+        return False
+    return parsed.host in {URL(remote_url).host for remote_url in remote_urls}
 
 
 def _proxy_trust_problems(http_conf: dict) -> list[str]:
@@ -714,7 +735,7 @@ class IntegrationHealth:
         return self._async_finalize_check("ha_config_invalid", items)
 
     async def _check_http_insecure(self) -> list[dict]:
-        """check="http_insecure" - matches translations/en.json's http_insecure key."""
+        """check="http_insecure" - an http:// external URL, and no built-in TLS."""
         api = getattr(self.hass.config, "api", None)
         use_ssl = getattr(api, "use_ssl", False) if api is not None else False
         external_url = self.hass.config.external_url
@@ -731,7 +752,9 @@ class IntegrationHealth:
                 ),
                 detail={"external_url": external_url},
             )
-            items.append((finding, "http_insecure", {}))
+            items.append((finding, GENERIC_ISSUE_TRANSLATION_KEY, {
+                "title": finding["title"], "summary": finding["summary"],
+            }))
 
         if use_ssl is False and external_url:
             conf = await self._async_sweep_yaml()
@@ -742,14 +765,26 @@ class IntegrationHealth:
                 and bool(http_conf.get("trusted_proxies"))
                 and not _proxy_trust_problems(http_conf)
             )
-            severity = SEVERITY_INFO if behind_narrow_proxy else SEVERITY_LOW
-            summary = (
-                "use_ssl is disabled while an external_url is "
-                "configured. Common and legitimate behind a reverse "
-                "proxy that terminates TLS itself - confirm that is "
-                "the case here."
+            cloud_remote = _is_cloud_remote_url(self.hass, external_url)
+            severity = (
+                SEVERITY_INFO if behind_narrow_proxy or cloud_remote else SEVERITY_LOW
             )
-            if behind_narrow_proxy:
+            if cloud_remote:
+                summary = (
+                    "use_ssl is disabled, and external_url is this "
+                    "instance's Home Assistant Cloud remote URL. TLS is "
+                    "terminated by the Home Assistant Cloud remote "
+                    "connection on this instance, so built-in TLS is not "
+                    "needed for it; informational."
+                )
+            else:
+                summary = (
+                    "use_ssl is disabled while an external_url is "
+                    "configured. Common and legitimate behind a reverse "
+                    "proxy that terminates TLS itself - confirm that is "
+                    "the case here."
+                )
+            if behind_narrow_proxy and not cloud_remote:
                 summary += (
                     " Note: use_x_forwarded_for is enabled with a narrow "
                     "trusted_proxies list, so TLS termination at a "
@@ -764,9 +799,12 @@ class IntegrationHealth:
                     "external_url": external_url,
                     "use_ssl": use_ssl,
                     "behind_narrow_proxy": behind_narrow_proxy,
+                    "cloud_remote": cloud_remote,
                 },
             )
-            items.append((finding, "http_insecure", {}))
+            items.append((finding, GENERIC_ISSUE_TRANSLATION_KEY, {
+                "title": finding["title"], "summary": finding["summary"],
+            }))
 
         return self._async_finalize_check("http_insecure", items)
 
