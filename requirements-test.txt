@@ -11,7 +11,7 @@ aiousbwatcher==1.1.2
 habluetooth==7.2.1
 # The suite needs it to generate and import keys. The manifest declares a range
 # (core depends on asyncssh, so hassfest refuses an exact pin); the tests pin the floor.
-asyncssh==2.24.2
+asyncssh==2.25.0
 serialx==1.15.1
 # Core installs these on demand for its TOTP module, and the MFA tests drive the
 # real module; the pins equal REQUIREMENTS in homeassistant/auth/mfa_modules/totp.py.
