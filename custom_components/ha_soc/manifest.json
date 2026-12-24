@@ -4,6 +4,7 @@
   "after_dependencies": [
     "alert",
     "automation",
+    "cloud",
     "dhcp",
     "energy",
     "group",
