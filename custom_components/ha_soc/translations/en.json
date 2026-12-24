@@ -106,10 +106,6 @@
       "title": "Trusted Networks auth provider is permissively configured",
       "description": "The trusted_networks auth provider is configured with a network range of {network}. This bypasses password authentication (and MFA, which trusted_networks never applies) for anyone on that range. Review the `trusted_networks` block in configuration.yaml."
     },
-    "http_insecure": {
-      "title": "Home Assistant is reachable without TLS",
-      "description": "external_url is set to an http:// address, or use_ssl is disabled with no reverse proxy detected. Credentials and session tokens would transit in cleartext. See the HA SOC misconfiguration report for detail."
-    },
     "ip_ban_disabled": {
       "title": "Automatic IP banning is disabled",
       "description": "`ip_ban_enabled` is false (or `login_attempts_threshold` is unset), so repeated failed logins never result in an automatic ban. Consider enabling ip_ban_enabled and setting a finite login_attempts_threshold in the http: section of configuration.yaml."

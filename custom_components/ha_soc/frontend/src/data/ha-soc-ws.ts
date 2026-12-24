@@ -2373,6 +2373,62 @@ export const writeDashboardFile = (
   });
 
 
+// --- Access policy (ha_soc/access.yaml) -------------------------------------
+
+export interface AccessPolicyAction {
+  action: "create_user" | "update_user" | "write_auth_providers";
+  user?: string;
+  group?: string;
+  // Field name to [current, new].
+  changes?: Record<string, [string | boolean, string | boolean]>;
+  path?: string;
+  addresses?: string[];
+}
+
+export interface AccessPolicyKiosk {
+  name: string;
+  user: string;
+  user_id: string | null;
+  sign_in: "trusted_address" | "password";
+  address: string | null;
+  has_password: boolean;
+}
+
+export interface AccessPolicyState {
+  path: string;
+  exists: boolean;
+  content: string | null;
+  sha256: string | null;
+  template: string;
+  errors: string[];
+  warnings: string[];
+  actions: AccessPolicyAction[];
+  kiosks: AccessPolicyKiosk[];
+  provider: {
+    path: string;
+    include: string;
+    status: "not_needed" | "pending_apply" | "not_included" | "restart_required" | "active";
+  };
+  // Identifies exactly the reviewed changes; null when the file has errors.
+  review_id: string | null;
+}
+
+export const fetchAccessPolicy = (hass: HomeAssistant) =>
+  ws<AccessPolicyState>(hass, { type: "ha_soc/access/get" });
+
+export const saveAccessPolicy = (hass: HomeAssistant, content: string, expectedSha256: string | null) =>
+  ws<AccessPolicyState>(hass, {
+    type: "ha_soc/access/save",
+    content,
+    expected_sha256: expectedSha256,
+  });
+
+export const applyAccessPolicy = (hass: HomeAssistant, reviewId: string) =>
+  ws<AccessPolicyState>(hass, { type: "ha_soc/access/apply", review_id: reviewId });
+
+export const issueKioskPassword = (hass: HomeAssistant, kiosk: string) =>
+  ws<{ username: string; password: string }>(hass, { type: "ha_soc/access/issue_password", kiosk });
+
 // --- UniFi configuration ledger (CM-6) -------------------------------------
 
 export interface LedgerRow {

@@ -43,6 +43,8 @@ const CATEGORIES: [string, string][] = [
   ["hacs_enable_update_entities", "Update entities enabled"],
   ["dashboard_file_write", "Dashboard file written"],
   ["dashboard_file_denied", "Dashboard file refused"],
+  ["access_policy_write", "Access policy saved"],
+  ["access_policy_applied", "Access policy applied"],
 ];
 
 @customElement("ha-soc-audit-view")

@@ -20,6 +20,18 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 
 from . import config_ledger, dashboard_files, grc_controls, ssh_devices, terminal
+from .access_policy import (
+    AUDIT_CATEGORY_APPLIED as ACCESS_AUDIT_APPLIED,
+)
+from .access_policy import (
+    AUDIT_CATEGORY_WRITE as ACCESS_AUDIT_WRITE,
+)
+from .access_policy import (
+    ERR_FAILED as ACCESS_ERR_FAILED,
+)
+from .access_policy import (
+    AccessPolicyError,
+)
 from .const import (
     ACCESS_LEVEL_OWNER_AND_ADMINS,
     ACCESS_LEVEL_OWNER_ONLY,
@@ -352,6 +364,10 @@ def async_register_websocket_api(hass: HomeAssistant) -> None:
         ws_users_set_password,
         ws_users_reset_mfa,
         ws_users_set_mfa_override,
+        ws_access_policy_get,
+        ws_access_policy_save,
+        ws_access_policy_apply,
+        ws_access_policy_issue_password,
         ws_mfa_keys_list,
         ws_mfa_keys_add,
         ws_mfa_keys_remove,
@@ -843,6 +859,100 @@ async def ws_users_set_mfa_override(hass: HomeAssistant, connection, msg: dict) 
         },
     )
     connection.send_result(msg["id"], {"ok": True})
+
+
+# Owner-only, regardless of access_level: the policy names every managed
+# account and decides which addresses sign in without a password.
+@require_owner
+@websocket_api.websocket_command({vol.Required("type"): "ha_soc/access/get"})
+@websocket_api.async_response
+async def ws_access_policy_get(hass: HomeAssistant, connection, msg: dict) -> None:
+    """The access policy file and what applying it would change."""
+    connection.send_result(msg["id"], await _runtime(hass).access_policy.async_state())
+
+
+@require_owner
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "ha_soc/access/save",
+        vol.Required("content"): str,
+        vol.Required("expected_sha256"): vol.Any(
+            None, vol.All(str, vol.Match(r"^[0-9a-f]{64}$"))
+        ),
+    }
+)
+@websocket_api.async_response
+async def ws_access_policy_save(hass: HomeAssistant, connection, msg: dict) -> None:
+    """Write the policy file. No account or sign-in setting changes."""
+    runtime = _runtime(hass)
+    try:
+        await runtime.access_policy.async_save(msg["content"], msg["expected_sha256"])
+    except AccessPolicyError as err:
+        connection.send_error(msg["id"], err.code, err.message)
+        return
+    state = await runtime.access_policy.async_state()
+    runtime.audit.async_log(
+        ACCESS_AUDIT_WRITE,
+        user_id=connection.user.id,
+        detail={
+            "path": state["path"],
+            "sha256_before": msg["expected_sha256"],
+            "sha256_after": state["sha256"],
+        },
+    )
+    connection.send_result(msg["id"], state)
+
+
+@require_owner
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "ha_soc/access/apply",
+        vol.Required("review_id"): vol.All(str, vol.Match(r"^[0-9a-f]{64}$")),
+    }
+)
+@websocket_api.async_response
+async def ws_access_policy_apply(hass: HomeAssistant, connection, msg: dict) -> None:
+    """Carry out the reviewed changes, and only those."""
+    runtime = _runtime(hass)
+    try:
+        done, failure = await runtime.access_policy.async_apply(msg["review_id"])
+    except AccessPolicyError as err:
+        connection.send_error(msg["id"], err.code, err.message)
+        return
+    runtime.audit.async_log(
+        ACCESS_AUDIT_APPLIED,
+        user_id=connection.user.id,
+        detail={"review_id": msg["review_id"], "actions": done, "failure": failure},
+    )
+    if failure:
+        connection.send_error(
+            msg["id"], ACCESS_ERR_FAILED, f"Stopped after {len(done)} changes: {failure}"
+        )
+        return
+    connection.send_result(msg["id"], await runtime.access_policy.async_state())
+
+
+@require_owner
+@websocket_api.websocket_command(
+    {vol.Required("type"): "ha_soc/access/issue_password", vol.Required("kiosk"): str}
+)
+@websocket_api.async_response
+async def ws_access_policy_issue_password(hass: HomeAssistant, connection, msg: dict) -> None:
+    """Generate a password kiosk's password. The reply is the only copy."""
+    runtime = _runtime(hass)
+    try:
+        issued = await runtime.access_policy.async_issue_password(msg["kiosk"])
+    except AccessPolicyError as err:
+        connection.send_error(msg["id"], err.code, err.message)
+        return
+    runtime.audit.async_log(
+        "user_updated",
+        user_id=connection.user.id,
+        detail={"target_user_id": issued["user_id"], "action": "kiosk_password_issued"},
+    )
+    connection.send_result(
+        msg["id"], {"username": issued["username"], "password": issued["password"]}
+    )
 
 
 def _mfa_key_target(connection, msg: dict) -> str:

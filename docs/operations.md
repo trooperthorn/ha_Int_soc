@@ -175,7 +175,7 @@ Repairs mirroring maps severity strings explicitly and anything unknown down to 
 
 Per-check notes (severity, obvious false positive, could-not-evaluate behavior):
 
-- `http_insecure`: the `no_ssl` LOW finding is quieted to INFO when the http configuration shows a deliberately configured reverse proxy (truthy `use_x_forwarded_for` with a narrow `trusted_proxies` list). False positive of the quieting: a proxy itself reachable over plain HTTP. When the YAML cannot be loaded the LOW finding stands (work plan item 4.2).
+- `http_insecure`: the `no_ssl` LOW finding is quieted to INFO when the http configuration shows a deliberately configured reverse proxy (truthy `use_x_forwarded_for` with a narrow `trusted_proxies` list). False positive of the quieting: a proxy itself reachable over plain HTTP. When the YAML cannot be loaded the LOW finding stands (work plan item 4.2). It is also INFO when `external_url` is an https URL on one of the hosts the cloud integration reports as this instance's remote UI URLs (the `ui.nabu.casa` instance domain or a custom domain on its certificate), because Home Assistant Cloud remote terminates TLS on the instance; a `nabu.casa` hostname with cloud signed out, remote access off, or a different instance's domain stays LOW. Both findings of this check show their own title and summary in Repairs.
 - `http_hardening` (cors, ip_ban, login_attempts_threshold, proxy trust): a failed YAML load skips the pass and leaves findings untouched. False positive: an isolated management network where every host on the range is the proxy tier. An unparseable `trusted_proxies` entry is reported as a problem, because an unparseable trust list is not a narrow one.
 - `trusted_networks_permissive`: one finding per provider; HIGH when `trusted_users` maps a network to an admin or the owner. False positive: an isolated management VLAN mapped to the owner on purpose. An unreadable `auth_providers` shape skips the pass; a user id that no longer resolves is reported by id.
 - `addon_unprotected`: Supervisor-only; HIGH, CRITICAL when the add-on also has `host_network`. False positive: an add-on that manages other add-ons or backups and legitimately needs Protection Mode off; confirm and dismiss it once, the status survives re-scans. Fail closed (work plan item 4.3): a cached info dict missing `protected` or `host_network` yields an INFO could_not_evaluate finding naming the key; `host_network` is consulted only once protection is off. An add-on whose info the Supervisor failed to serve is skipped rather than treated as clean. The Probe itself gets `acknowledged_by_design` only while hard caps are configured (D-20).
@@ -387,3 +387,60 @@ views:
 The user id is the one shown on the Users tab. The Dashboard Editor
 integration (trooperthorn/ha_int_dashboard_editor) makes the same edit
 through Home Assistant's own view editor and commits it back to the file.
+
+## Access file
+
+`<config>/ha_soc/access.yaml` lists kiosks and account settings. The owner edits it under Identity, Users & Access, Kiosks & Access File, or with any editor. Nothing changes until the owner applies the listed changes there.
+
+```yaml
+version: 1
+kiosks:
+  - name: Hall panel
+    user: Hall Kiosk
+    sign_in: trusted_address
+    address: 192.168.1.50
+  - name: Kitchen tablet
+    user: Kitchen Kiosk
+    sign_in: password
+accounts:
+  - user: Guest
+    active: true
+    local_only: true
+    group: read_only
+```
+
+| Key | Consequence |
+| --- | --- |
+| `kiosks[].user` | Account name or id. An account that does not exist is created as local-only in the `users` group. Each kiosk needs its own. |
+| `kiosks[].sign_in` | `trusted_address` signs in from `address` without a password. `password` uses a password generated in the panel. |
+| `kiosks[].address` | One private address. Required for `trusted_address`, refused for `password`. |
+| `accounts[].user` | Account name or id. It must exist, or be a kiosk's account in the same file. |
+| `accounts[].active` | `false` deactivates the account and ends all its sessions and tokens. |
+| `accounts[].local_only` | `true` refuses the account from outside the local network. |
+| `accounts[].group` | `users` or `read_only`. A read-only account cannot control devices. |
+
+A setting that is left out is not changed. Removing an entry does not delete or restore the account; it only stops HA SOC from managing it. Removing a `trusted_address` kiosk ends its passwordless sign-in after the next apply and restart.
+
+### Which sign-in to use
+
+| Kiosk | `sign_in` | Kiosk setting |
+| --- | --- | --- |
+| Kiosk app on the Home Assistant host | `password` | `auth_method: credentials`, with `ha_username` and `ha_password` |
+| Raspberry Pi kiosk | Either; reserve its address in DHCP for `trusted_address` | `auth_method: trusted_networks` or `credentials` |
+| Wall tablet or other browser | Either; reserve its address in DHCP for `trusted_address` | None. For `password`, sign in once on the tablet |
+
+### Turning on address sign-in
+
+1. Apply the file. HA SOC writes `ha_soc/auth_providers.yaml`.
+2. Add the include to `configuration.yaml`, inside the existing `homeassistant:` section if there is one. If that section already has `auth_providers:`, replace it; the review names the providers and networks that the new file does not contain.
+
+   ```yaml
+   homeassistant:
+     auth_providers: !include ha_soc/auth_providers.yaml
+   ```
+
+3. Check the configuration in Developer Tools, then restart Home Assistant. Later changes to the kiosks also need a restart.
+
+To undo it, remove the `auth_providers:` line and restart. Home Assistant then uses its default, password sign-in only. Keep a signed-in owner session open during the first restart.
+
+If the MFA policy is set to deactivate accounts, a kiosk account without a second factor is deactivated after the grace period unless it is exempt. The review warns about this.
