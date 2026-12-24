@@ -488,3 +488,8 @@ Dated decisions with the alternative rejected and why. Entries marked "recorded"
 - 2026-12-22. Kiosks can sign in by exact address or by password, per kiosk (owner decision). The password option exists mainly for the kiosk app, whose container address is not known to be stable.
 - 2026-12-22. The file cannot grant administrator rights. Rejected: allowing it behind the review, because one missed line in a review would create an administrator. Home Assistant's own Users page does this.
 - 2026-12-22. Kiosk passwords are generated and shown once. Rejected: a password in the file, because the file is plain text and is included in backups.
+
+## Finding lifecycle and the cloud remote URL
+
+- 2026-12-23. A finding the system resolved (status `resolved` with no `status_by`) returns to `new` when its producer reports it again; `async_upsert_finding` does this for the misconfiguration, vulnerability and scanner tables. A `dismissed` or `confirmed` status, and a `resolved` that a user set, are still kept. Chosen because a recurring condition stayed `resolved` in the report while its Repairs issue was active. Rejected: a separate `reopened` status, because the panel, the set_status commands and the GRC open-status set know four statuses and the first and last seen times already show the recurrence.
+- 2026-12-23. The `http_insecure` `no_ssl` finding is informational when `external_url` is an https URL on a host that core's `cloud.async_remote_ui_urls` returns for this instance. Rejected: matching the `.ui.nabu.casa` suffix, because it would also quiet a signed-out instance, one with remote access turned off, and a URL that names another instance. `cloud` is an `after_dependencies` entry so the import is allowed and cloud sets up first when it is installed.

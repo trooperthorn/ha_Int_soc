@@ -62,6 +62,7 @@ from .const import (
     DEFAULT_UNIFI_VERIFY_SSL,
     DETECTION_RESOLVED,
     STATUS_DISMISSED,
+    STATUS_NEW,
     STATUS_RESOLVED,
     STORAGE_KEY,
     STORAGE_SAVE_DELAY,
@@ -737,10 +738,16 @@ class HaSocData:
     def async_upsert_finding(self, table: str, finding_id: str, finding: dict[str, Any]) -> None:
         existing = self._findings_table(table).get(finding_id)
         if existing is not None:
-            # Must overwrite, not setdefault: producers set "status": "new" unconditionally.
-            finding["status"] = existing.get("status", "new")
-            finding["status_by"] = existing.get("status_by")
-            finding["status_at"] = existing.get("status_at")
+            if existing.get("status") == STATUS_RESOLVED and existing.get("status_by") is None:
+                # Resolved by the system when the condition went away, and now seen again: reopen.
+                finding["status"] = STATUS_NEW
+                finding["status_by"] = None
+                finding["status_at"] = None
+            else:
+                # Must overwrite, not setdefault: producers set "status": "new" unconditionally.
+                finding["status"] = existing.get("status", "new")
+                finding["status_by"] = existing.get("status_by")
+                finding["status_at"] = existing.get("status_at")
             finding["note"] = existing.get("note")
             finding["first_seen"] = existing.get("first_seen", finding.get("first_seen"))
         self._findings_table(table)[finding_id] = finding
