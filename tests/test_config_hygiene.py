@@ -387,3 +387,35 @@ async def test_automation_without_notify_action_is_ignored(hass: HomeAssistant) 
 async def test_notify_coverage_gaps_returns_empty_without_automations(hass: HomeAssistant) -> None:
     found = await ch.async_notify_coverage_gaps(hass, _FakeStore({}))
     assert found == []
+
+
+async def test_lovelace_resource_check_ignores_the_cache_busting_query(hass: HomeAssistant) -> None:
+    """The Marketplace registers resources as "card.js?v=<tag>"; the query is not part of
+    the file name."""
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from homeassistant.components.lovelace.const import LOVELACE_DATA
+
+    www = Path(hass.config.path("www", "community", "my card"))
+    www.mkdir(parents=True)
+    (www / "card.js").write_text("", encoding="utf-8")
+    urls = [
+        "/local/community/my%20card/card.js",
+        "/local/community/my%20card/card.js?v=1361030177-v2026.12.14.1",
+        "/local/community/my card/card.js#part",
+        "/local/community/my%20card/gone.js?v=1",
+        "/local/%2e%2e/configuration.yaml",
+        "/hacsfiles/other/other.js?v=1",
+    ]
+    Path(hass.config.path("configuration.yaml")).write_text("", encoding="utf-8")
+    hass.data[LOVELACE_DATA] = SimpleNamespace(
+        resources=SimpleNamespace(async_items=lambda: [{"url": url, "type": "module"} for url in urls])
+    )
+
+    found = await ch.async_lovelace_missing_resources(hass)
+
+    assert [item["url"] for item in found] == [
+        "/local/community/my%20card/gone.js?v=1",
+        "/local/%2e%2e/configuration.yaml",
+    ]

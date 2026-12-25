@@ -16,6 +16,7 @@ import homeassistant.util.dt as dt_util
 from homeassistant.core import HomeAssistant
 
 from .const import (
+    OPEN_FINDING_STATUSES,
     SEVERITY_CRITICAL,
     SEVERITY_HIGH,
     SEVERITY_INFO,
@@ -118,7 +119,6 @@ VULN_POINTS_LOW = 1  # cvss < 4.0, or missing/unscored
 VULN_CVSS_CRITICAL_THRESHOLD = 9.0
 VULN_CVSS_HIGH_THRESHOLD = 7.0
 VULN_CVSS_MEDIUM_THRESHOLD = 4.0
-VULN_EXCLUDED_STATUS = "dismissed"
 P_VULN_CAP = 100
 
 MISCONFIG_SEVERITY_POINTS = {
@@ -628,7 +628,7 @@ class RiskEngine:
     def _compute_p_vuln(self) -> int:
         total = 0
         for finding in self.store.data.get("vuln_findings", {}).values():
-            if finding.get("status") == VULN_EXCLUDED_STATUS:
+            if finding.get("status") not in OPEN_FINDING_STATUSES:
                 continue
             cvss = finding.get("cvss")
             if cvss is None:

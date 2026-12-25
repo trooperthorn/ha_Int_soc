@@ -106,3 +106,35 @@ async def test_device_overview_status_buckets_and_risk_score(hass: HomeAssistant
     assert overview["devices"][0]["device_id"] == unavailable_device.id
 
     assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_device_overview_leaves_out_closed_findings(hass: HomeAssistant) -> None:
+    """Resolved and dismissed findings count toward neither the risk score nor the totals."""
+    entry = MockConfigEntry(domain=DOMAIN, data={}, title="HA SOC")
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    device = dr.async_get(hass).async_get_or_create(
+        config_entry_id=entry.entry_id, identifiers={(DOMAIN, "cam")}, manufacturer="Reolink", name="Camera"
+    )
+    for status, cvss, severity in (
+        ("resolved", 9.8, "critical"),
+        ("dismissed", 9.1, "critical"),
+        ("confirmed", 7.5, "high"),
+        ("new", 5.0, "medium"),
+    ):
+        entry.runtime_data.store.async_upsert_finding(
+            "vuln_findings",
+            f"{device.id}:{status}",
+            {"device_id": device.id, "cvss": cvss, "severity": severity, "status": status},
+        )
+
+    overview = await entry.runtime_data.vulns.async_device_overview()
+    row = next(d for d in overview["devices"] if d["device_id"] == device.id)
+    assert row["severity_counts"] == {"critical": 0, "high": 1, "medium": 1, "low": 0}
+    assert row["total_findings"] == 2
+    assert row["risk_score"] == 7.5
+    assert overview["by_vendor"]["Reolink"] == 2
+
+    assert await hass.config_entries.async_unload(entry.entry_id)

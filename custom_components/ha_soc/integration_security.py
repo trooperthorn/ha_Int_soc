@@ -21,6 +21,7 @@ from .const import (
     INTEGRATION_TIER_CORE,
     INTEGRATION_TIER_CUSTOM,
     INTEGRATION_TIER_HACS,
+    OPEN_FINDING_STATUSES,
 )
 from .marketplace_compat import get_manager, is_default_repository
 from .secrets_store import HaSocSecretStore
@@ -157,7 +158,7 @@ async def async_integration_security_overview(
     scanner_counts: dict[str, int] = {}
     for finding in store.data.get("scanner_findings", {}).values():
         domain = finding.get("domain")
-        if domain:
+        if domain and finding.get("status") in OPEN_FINDING_STATUSES:
             scanner_counts[domain] = scanner_counts.get(domain, 0) + 1
 
     github_cache = store.data.get("integration_security", {}).get("github", {})

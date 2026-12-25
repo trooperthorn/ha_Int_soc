@@ -357,6 +357,8 @@ STATUS_NEW = "new"
 STATUS_CONFIRMED = "confirmed"
 STATUS_DISMISSED = "dismissed"
 STATUS_RESOLVED = "resolved"
+# Resolved and dismissed findings never count toward a score or a total.
+OPEN_FINDING_STATUSES = (STATUS_NEW, STATUS_CONFIRMED)
 
 DETECTION_OPEN = "open"
 DETECTION_ACK = "ack"

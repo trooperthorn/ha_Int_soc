@@ -137,9 +137,9 @@ export function navigate(el: HTMLElement, tab: SocTab, clientFilter?: string): v
  * Navigate elsewhere in Home Assistant's own frontend without a full page
  * reload, by pushing `history` state and firing the `location-changed` event
  * core's router listens for (`mainWindow` is `window` for a non-iframe
- * panel_custom). Only `/config/devices/dashboard` with `?config_entry=<id>`
- * or `?domain=<domain>` is verified; no availability/state filter exists via
- * URL, see docs/design.md.
+ * panel_custom). Verified: `/config/devices/dashboard` with
+ * `?config_entry=<id>`, and `/config/entities` with `?entity_domain=<domain>`;
+ * see docs/design.md.
  */
 export function navigateToHaPath(path: string): void {
   window.history.pushState(null, "", path);
@@ -154,6 +154,7 @@ export function devicesForIntegrationPath(configEntryId: string): string {
   return `/config/devices/dashboard?historyBack=1&config_entry=${configEntryId}`;
 }
 
-export function devicesForDomainPath(domain: string): string {
-  return `/config/devices/dashboard?historyBack=1&domain=${domain}`;
+// `entity_domain` is the entity's own domain; plain `domain` filters by integration.
+export function entitiesForDomainPath(domain: string): string {
+  return `/config/entities?historyBack=1&entity_domain=${domain}`;
 }

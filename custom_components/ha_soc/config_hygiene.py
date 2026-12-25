@@ -320,6 +320,8 @@ async def async_proximity_unknown_references(hass: HomeAssistant) -> HygieneResu
 
 
 async def async_lovelace_missing_resources(hass: HomeAssistant) -> HygieneResult:
+    from urllib.parse import unquote, urlsplit
+
     from homeassistant.components.lovelace.const import LOVELACE_DATA
 
     ll_data = hass.data.get(LOVELACE_DATA)
@@ -341,7 +343,8 @@ async def async_lovelace_missing_resources(hass: HomeAssistant) -> HygieneResult
             # Only /local/ is verifiable; other resource URLs are never flagged.
             continue
         base = hass.config.path("www")
-        path = hass.config.path("www", url.removeprefix("/local/"))
+        # The Marketplace appends "?v=<tag>" to a resource; only the URL's path names the file.
+        path = hass.config.path("www", unquote(urlsplit(url).path).removeprefix("/local/"))
         exists = await hass.async_add_executor_job(_path_exists, path, base)
         if not exists:
             found.append({"url": url, "type": item.get("type")})

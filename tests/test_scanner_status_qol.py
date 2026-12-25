@@ -394,3 +394,35 @@ async def test_dismissed_finding_survives_device_removal(
     finding = tracker.store.data["vuln_findings"]["ghost-device:CVE-2024-9999"]
     assert finding["status"] == "dismissed"
     assert "resolved_reason" not in finding
+
+
+async def test_findings_reopen_when_a_removed_device_returns(
+    hass: HomeAssistant, tracker: DeviceVulnerabilityTracker
+) -> None:
+    """A match string looked up within 7 days is not fetched again, so the scan itself
+    must reopen what it closed; a finding a user closed stays closed."""
+    entry = MockConfigEntry(domain=DOMAIN, data={}, title="HA SOC")
+    entry.add_to_hass(hass)
+    device = dr.async_get(hass).async_get_or_create(
+        config_entry_id=entry.entry_id, identifiers={(DOMAIN, "dev-1")}, name="Dev"
+    )
+    findings = tracker.store.data["vuln_findings"]
+    for finding_id, device_id, closed_by, reason in (
+        ("returned", device.id, None, "device_removed"),
+        ("gone", "ghost-device", None, "device_removed"),
+        ("by-user", device.id, "user-1", None),
+    ):
+        findings[finding_id] = {
+            "id": finding_id, "device_id": device_id, "severity": "high", "cvss": 7.5,
+            "status": "resolved", "status_by": closed_by,
+        }
+        if reason:
+            findings[finding_id]["resolved_reason"] = reason
+
+    with patch.object(tracker, "_async_correlate_cves", AsyncMock(return_value=[])):
+        await tracker.async_run_scan()
+
+    assert {k: f["status"] for k, f in findings.items()} == {
+        "returned": "new", "gone": "resolved", "by-user": "resolved",
+    }
+    assert "resolved_reason" not in findings["returned"]

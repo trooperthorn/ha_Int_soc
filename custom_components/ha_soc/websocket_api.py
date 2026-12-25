@@ -93,6 +93,7 @@ from .const import (
     CONF_UNIFI_MONITOR_ENABLED,
     CONF_UNIFI_MONITOR_INTERVAL,
     CONF_UNIFI_THREAT_IGNORE_RULES,
+    OPEN_FINDING_STATUSES,
     UNIFI_MONITOR_INTERVAL_MAX,
     UNIFI_MONITOR_INTERVAL_MIN,
     UNIFI_THREAT_IGNORE_RULES_MAX,
@@ -1717,7 +1718,9 @@ async def ws_dashboard_summary(hass: HomeAssistant, connection, msg: dict) -> No
     open_detections = [d for d in detections if d.get("status") == "open"]
     users_at_risk = [r for r in risk_results.values() if r.get("score", 0) >= 60]
     vulns = [
-        f for f in runtime.store.data["vuln_findings"].values() if f.get("status") != "dismissed"
+        f
+        for f in runtime.store.data["vuln_findings"].values()
+        if f.get("status") in OPEN_FINDING_STATUSES
     ]
     high_crit_vulns = [f for f in vulns if (f.get("cvss") or 0) >= 7.0]
     active_users = [u for u in users if u.get("is_active")]
@@ -1745,7 +1748,7 @@ async def ws_dashboard_summary(hass: HomeAssistant, connection, msg: dict) -> No
                 "exempt": mfa_states.count(STATE_EXEMPT) + mfa_states.count(STATE_NOT_ASSESSABLE),
             },
             "detection_severity_counts": {
-                severity: len([d for d in detections if d.get("severity") == severity])
+                severity: len([d for d in open_detections if d.get("severity") == severity])
                 for severity in ("critical", "high", "medium", "low", "info")
             },
         },
