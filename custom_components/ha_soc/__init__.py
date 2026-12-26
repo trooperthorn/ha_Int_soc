@@ -9,13 +9,14 @@ import inspect
 import logging
 from functools import partial
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_connect, async_dispatcher_send
 from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.helpers.start import async_at_started
 from homeassistant.loader import async_get_integration
 
 from .access_policy import AccessPolicyManager
@@ -69,6 +70,7 @@ _LOGGER = logging.getLogger(__name__)
 
 ANALYSIS_INTERVAL = timedelta(minutes=5)
 VULN_SCAN_INTERVAL = timedelta(hours=24)
+VULN_SCAN_CHECK_INTERVAL = timedelta(hours=1)
 SCANNER_SWEEP_INTERVAL = timedelta(days=7)
 CONFIG_CHECK_INTERVAL = timedelta(hours=6)
 # Core waits at most 10 seconds for a failed setup's unload tasks. The stops after
@@ -321,7 +323,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HaSocConfigEntry) -> boo
     entry.async_on_unload(mfa_guard.async_remove)
 
     async_sync_tls_verify_issue(hass, store.settings)
-    # Core drops these issues at a restart and the first periodic scan is a day away.
+    # Core drops these issues at a restart and the next periodic scan can be a day away.
     await async_sync_vuln_issues(hass, list(store.data["vuln_findings"].values()))
     await audit.async_start()
     syslog.async_start(entry)
@@ -362,7 +364,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HaSocConfigEntry) -> boo
         finally:
             async_dispatcher_send(hass, f"{SIGNAL_UPDATE}_detections")
 
-    async def _async_vuln_scan(_now=None) -> None:
+    async def _async_vuln_scan() -> None:
         try:
             await vulns.async_run_scan()
             # The scan returns only what it wrote; other stored findings are still open.
@@ -371,6 +373,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: HaSocConfigEntry) -> boo
             _LOGGER.exception("HA SOC vulnerability scan failed")
         finally:
             async_dispatcher_send(hass, f"{SIGNAL_UPDATE}_vulns")
+
+    @callback
+    def _async_vuln_scan_if_due(_: HomeAssistant | datetime) -> None:
+        if vulns.scan_due(VULN_SCAN_INTERVAL):
+            # A scan can take minutes; core cancels a background task on unload and stop.
+            entry.async_create_background_task(
+                hass, _async_vuln_scan(), "HA SOC vulnerability scan"
+            )
 
     async def _async_scanner_sweep(_now=None) -> None:
         if not store.settings.get("scanner_enabled", True):
@@ -394,8 +404,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: HaSocConfigEntry) -> boo
         async_track_time_interval(hass, _async_periodic_analysis, ANALYSIS_INTERVAL)
     )
     entry.async_on_unload(
-        async_track_time_interval(hass, _async_vuln_scan, VULN_SCAN_INTERVAL)
+        async_track_time_interval(hass, _async_vuln_scan_if_due, VULN_SCAN_CHECK_INTERVAL)
     )
+    # Update entities of other integrations have loaded by then.
+    entry.async_on_unload(async_at_started(hass, _async_vuln_scan_if_due))
     entry.async_on_unload(
         async_track_time_interval(hass, _async_scanner_sweep, SCANNER_SWEEP_INTERVAL)
     )
