@@ -321,6 +321,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: HaSocConfigEntry) -> boo
     entry.async_on_unload(mfa_guard.async_remove)
 
     async_sync_tls_verify_issue(hass, store.settings)
+    # Core drops these issues at a restart and the first periodic scan is a day away.
+    await async_sync_vuln_issues(hass, list(store.data["vuln_findings"].values()))
     await audit.async_start()
     syslog.async_start(entry)
     await health.async_start()

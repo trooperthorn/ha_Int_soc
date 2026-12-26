@@ -147,7 +147,7 @@ from .mfa_policy import (
 )
 from .netscan import validate_max_concurrency as validate_netscan_max_concurrency
 from .netscan import validate_port_list as validate_netscan_port_list
-from .repairs import async_sync_tls_verify_issue
+from .repairs import async_sync_tls_verify_issue, async_sync_vuln_issues
 from .resource_watchdog import ADDON_SLUG_PATTERN
 from .snmp import (
     async_snmp_status_for_panel,
@@ -1478,6 +1478,7 @@ async def ws_vulns_scan_now(hass: HomeAssistant, connection, msg: dict) -> None:
 
     runtime = _runtime(hass)
     findings = await runtime.vulns.async_run_scan()
+    await async_sync_vuln_issues(hass, list(runtime.store.data["vuln_findings"].values()))
     # A completed scan proves p_vuln computed even when nothing was found.
     runtime.store.async_mark_posture_term_computed(
         "p_vuln", dt_util.utcnow().isoformat()
@@ -1526,6 +1527,7 @@ async def ws_vulns_set_status(hass: HomeAssistant, connection, msg: dict) -> Non
     changed = await runtime.vulns.async_set_status(
         msg["finding_id"], msg["status"], user_id=connection.user.id, note=msg.get("note")
     )
+    await async_sync_vuln_issues(hass, list(runtime.store.data["vuln_findings"].values()))
     _finish_finding_status(runtime, connection, msg, "vuln_findings", changed)
 
 
