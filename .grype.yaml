@@ -82,3 +82,29 @@ ignore:
   - vulnerability: CVE-2026-125700
     package:
       name: curl
+  # 2026-12-26, accepted by the owner until Alpine 3.24 ships curl 8.24.0:
+  # unlike the ten above, the code for these five is in Alpine's curl. No
+  # script in either image reaches it: every curl call is one plain HTTP
+  # request to the Supervisor or the Docker socket, without redirects. In the
+  # Terminal, the person at the shell could type a command that does. Remove
+  # with the ten above, or sooner if a script starts using one of these
+  # (backlog.md).
+  # An OpenSSL provider selected for the transfer:
+  - vulnerability: CVE-2026-111878
+    package:
+      name: curl
+  - vulnerability: CVE-2026-111952
+    package:
+      name: curl
+  # Two TLS schemes in one command, with an attacker on the network:
+  - vulnerability: CVE-2026-111950
+    package:
+      name: curl
+  # `curl -O -J` against a hostile server:
+  - vulnerability: CVE-2026-111951
+    package:
+      name: curl
+  # A redirected upload that fails, then a non-HTTP transfer in one command:
+  - vulnerability: CVE-2026-111954
+    package:
+      name: curl
