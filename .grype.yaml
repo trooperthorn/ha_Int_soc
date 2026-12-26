@@ -24,20 +24,61 @@ ignore:
   - vulnerability: CVE-2026-89147
     package:
       name: net-snmp-libs
-  # 2026-12-03, reviewed 2026-12-14: sqlite-libs is flagged High for
-  # CVE-2026-119586 (command injection through the sqlite3 shell's .recover
-  # output). It needs a process that runs the sqlite3 shell. The Probe image
-  # has the library only as a dependency of the python3 package: no Probe
-  # program imports sqlite3 (grep of ha_soc_probe/ on 2026-12-03; netscan.py
-  # is stdlib only and opens no database), and the sqlite3 shell (the
-  # separate sqlite package) is not installed. Alpine 3.24 ships 3.54.1-r0
-  # and its secdb lists no fix for this CVE (checked 2026-12-14). apk upgrade
-  # in the Dockerfile picks the fix up the day it is published. Review when
-  # Alpine 3.24 publishes a sqlite newer than 3.54.1-r0 or if any Probe
-  # program starts using sqlite3 (backlog.md). The three other sqlite
-  # advisories (CVE-2026-119379, -119374, -119373) and python3
-  # CVE-2026-119170 were ignored here until 2026-12-14; the secdb lists them
-  # as fixed in sqlite 3.54.1-r0 and python3 3.14.11-r0.
-  - vulnerability: CVE-2026-119586
+  # 2026-12-26: sqlite-libs 3.54.1-r1 is flagged High for CVE-2026-154739 and
+  # CVE-2026-154740, heap overflows in the FTS5 full-text module. Both need a
+  # process that runs attacker-chosen SQL or opens a crafted database. The
+  # Probe image has the library only as a dependency of the python3 package:
+  # neither Probe program loads sqlite3 (checked in the image by importing
+  # both and reading sys.modules) and the sqlite3 shell (the separate sqlite
+  # package) is not installed. No sqlite release fixes them yet; the advisories
+  # name 3.55.0, the version in Alpine edge, as affected. Review when Alpine
+  # 3.24 publishes a sqlite newer than 3.54.1-r1 or if any Probe program
+  # starts using sqlite3 (backlog.md).
+  - vulnerability: CVE-2026-154739
     package:
       name: sqlite-libs
+  - vulnerability: CVE-2026-154740
+    package:
+      name: sqlite-libs
+  # 2026-12-26: curl 8.23.0-r0 is flagged High for the ten advisories below,
+  # all fixed in 8.24.0. Each is in code that Alpine's curl does not contain:
+  # `curl -V` in both images lists OpenSSL as the only TLS library, no scp or
+  # sftp protocol and no HTTP3 feature. Alpine edge has 8.24.0; the upgrade
+  # for 3.24 is open as alpine/aports merge request 113968, and apk upgrade
+  # in both Dockerfiles picks it up. Remove all ten then (backlog.md).
+  # GnuTLS, wolfSSL, Schannel or Apple SecTrust builds only:
+  - vulnerability: CVE-2026-111483
+    package:
+      name: curl
+  - vulnerability: CVE-2026-111484
+    package:
+      name: curl
+  - vulnerability: CVE-2026-111953
+    package:
+      name: curl
+  - vulnerability: CVE-2026-115528
+    package:
+      name: curl
+  - vulnerability: CVE-2026-115529
+    package:
+      name: curl
+  - vulnerability: CVE-2026-124332
+    package:
+      name: curl
+  - vulnerability: CVE-2026-124335
+    package:
+      name: curl
+  # SCP upload through libssh2:
+  - vulnerability: CVE-2026-124334
+    package:
+      name: curl
+  # HTTP/3 through an HTTP/2 proxy:
+  - vulnerability: CVE-2026-125701
+    package:
+      name: curl
+  # A program that duplicates a libcurl handle after sending mail. The curl
+  # project lists the library only, not the tool, and the curl package is
+  # the only one in either image that needs libcurl:
+  - vulnerability: CVE-2026-125700
+    package:
+      name: curl
