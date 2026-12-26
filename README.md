@@ -180,8 +180,9 @@ URL a parser actually needs stays visible.
   access-gated views without changing their server-side permissions or saved
   per-user layouts. Overview presents posture, trend, open detections,
   operational availability, vulnerability severity, and investigation queues;
-  every actionable tile links to the protected leaf view or, where Home
-  Assistant supports a real preset filter, its native Devices page. The visual
+  every actionable tile links to the protected leaf view, to the priority
+  queue, or, where Home Assistant supports a real preset filter, to its native
+  Devices or Entities page. The visual
   and data-boundary decisions are recorded in
   [`docs/FRONTEND-VISUAL-ARCHITECTURE.md`](docs/FRONTEND-VISUAL-ARCHITECTURE.md).
 - **Settings**: every configurable behavior (access control, MFA policy,
@@ -356,8 +357,8 @@ URL a parser actually needs stays visible.
   it (state, "jammed"/unavailable problem flags, and battery level via the
   same device-registry-linked-sensor convention Home Assistant's own
   frontend uses for its battery icon), plus a Local Peripherals summary
-  tile. Any tile backed by real devices links straight to those devices
-  in Home Assistant's own Devices page (filtered by domain). Config-entry
+  tile. A lock, siren or valve tile with entities links straight to them
+  in Home Assistant's own Entities page (filtered by domain). Config-entry
   health for the curated integration allowlist (Kidde HomeSafe, Elk-M1
   Security, UniFi Protect, Keymaster, Emporia Vue) lives in Settings
   instead, alongside the per-source include/exclude toggles, each row

@@ -2003,7 +2003,7 @@ const he=e=>(t,s)=>{void 0!==s?s.addInitializer(()=>{customElements.define(e,t)}
         font-family: var(--ha-font-family-code, monospace);
         font-size: 12px;
       }
-    `],Kt.MISCONFIG_SORT={check:e=>e.check,severity:e=>Rt(String(e.severity)),summary:e=>e.summary},Kt.COVERAGE_SORT={domain:e=>e.domain,files:e=>e.cov.scanned_files,oversize:e=>e.cov.skipped_oversize,over_cap:e=>e.cov.skipped_over_cap,parse_failures:e=>e.cov.parse_failures,scanned_at:e=>e.cov.scanned_at},Kt.SCANNER_SORT={domain:e=>e.domain,pattern:e=>e.pattern,location:e=>`${e.file}:${e.line}`,confidence:e=>At(Pt,e.confidence),cwe:e=>e.cwe},Kt.VULN_SORT={cve:e=>e.cve_id,cvss:e=>{if(null==e.cvss)return null;const t=Number(e.cvss);return Number.isNaN(t)?null:t},confidence:e=>At(Tt,e.confidence)},Kt.PORT_SORT={port:e=>e.port,proto:e=>e.proto,interface:e=>e.interface},Kt.NETSCAN_HOST_SORT={ip:e=>e.ip.split(".").map(e=>e.padStart(3,"0")).join("."),mac:e=>e.mac??null,vendor:e=>e.vendor??null,open_ports:e=>e.open_ports?.length??0},Kt.FW_RULE_SORT={action:e=>e.action,match:e=>zt(e),source:e=>e.source??"any",destination:e=>e.destination??"any",interface:e=>e.interface??"any",options:e=>It(e),family:e=>Dt(e.family)},e([pe()],Kt.prototype,"_scannerFindings",void 0),e([pe()],Kt.prototype,"_coverage",void 0),e([pe()],Kt.prototype,"_vulnFindings",void 0),e([pe()],Kt.prototype,"_misconfigFindings",void 0),e([pe()],Kt.prototype,"_probe",void 0),e([pe()],Kt.prototype,"_loading",void 0),e([pe()],Kt.prototype,"_error",void 0),e([pe()],Kt.prototype,"_scanning",void 0),e([pe()],Kt.prototype,"_scanError",void 0),e([pe()],Kt.prototype,"_exportNotice",void 0),e([pe()],Kt.prototype,"_firewall",void 0),e([pe()],Kt.prototype,"_fwDraftRules",void 0),e([pe()],Kt.prototype,"_fwBackupAck",void 0),e([pe()],Kt.prototype,"_fwSubmitting",void 0),e([pe()],Kt.prototype,"_fwError",void 0),e([pe()],Kt.prototype,"_isOwner",void 0),e([pe()],Kt.prototype,"_fwNetworks",void 0),e([pe()],Kt.prototype,"_netscan",void 0),e([pe()],Kt.prototype,"_netscanRescanSubmitting",void 0),e([pe()],Kt.prototype,"_netscanError",void 0),e([pe()],Kt.prototype,"_netscanBusy",void 0),e([pe()],Kt.prototype,"_netscanNetworkDraft",void 0),e([pe()],Kt.prototype,"_misconfigSort",void 0),e([pe()],Kt.prototype,"_scannerSort",void 0),e([pe()],Kt.prototype,"_vulnSort",void 0),e([pe()],Kt.prototype,"_portSort",void 0),e([pe()],Kt.prototype,"_fwRulesSort",void 0),e([pe()],Kt.prototype,"_coverageSort",void 0),e([pe()],Kt.prototype,"_netscanSort",void 0),e([pe()],Kt.prototype,"_openResolved",void 0),Kt=kt=e([he("ha-soc-scanner-view")],Kt);const jt={lock:"Locks",siren:"Sirens",valve:"Valves"},qt=[{key:"available",label:"Available"},{key:"partial",label:"Partial"},{key:"unavailable",label:"Unavailable"},{key:"disabled",label:"Disabled"},{key:"no_entities",label:"No entities"}],Yt=["critical","high","medium","low"],Gt={failing:"Failing",credential:"Credential issue",communication:"Communication issue",collection:"Collection issue",errors:"Logging errors",debug_logging:"Debug logging enabled",disabled:"Disabled"},Xt={failing:{label:"Unavailable",colorVar:"var(--status-critical)"},credential:{label:"Unavailable",colorVar:"var(--status-critical)"},communication:{label:"Unavailable",colorVar:"var(--status-critical)"},collection:{label:"Unavailable",colorVar:"var(--status-critical)"},errors:{label:"Warning",colorVar:"var(--status-warning)"},debug_logging:{label:"Warning",colorVar:"var(--status-warning)"},disabled:{label:"Disabled",colorVar:"var(--cat-other)"}},Jt=Object.fromEntries(Object.keys(Gt).map((e,t)=>[e,t])),Zt={critical:"critical",high:"serious",medium:"warning"};const Qt=[10,20,50,100,"all"],es=[10,20,50,100,"all"];let ts=Vt=class extends it{constructor(){super(...arguments),this._summary=null,this._deviceOverview=null,this._integrationOverview=null,this._peripherals=null,this._security=null,this._detections=[],this._risk={},this._users=[],this._loading=!0,this._error=null,this._deviceSearch="",this._deviceStatusFilter=null,this._deviceSort={key:"risk_score",dir:-1},this._devicePageSize=10,this._integrationSearch="",this._integrationSort=null,this._integrationPageSize=10,this._isOwner=!1,this._geo=null,this._geoDays=30,this._geoError=null}get viewId(){return"dashboard"}connectedCallback(){super.connectedCallback(),this._load(),this._loadOrigins()}async _loadOrigins(){const e=await ze(this.hass).catch(()=>({is_owner:!1}));if(this._isOwner=!!e.is_owner,!this._isOwner)return;const t=this._geoDays;try{const e=await((e,t)=>Se(e,{type:"ha_soc/geo/summary",days:t}))(this.hass,t);if(t!==this._geoDays)return;this._geo=e,this._geoError=null}catch(e){if(t!==this._geoDays)return;this._geo=null,this._geoError=e?.message??String(e)}}updated(){this.classList.toggle("dark",!!this.hass?.themes?.darkMode)}async _load(){this._loading=!0,this._error=null;try{const[t,s,i,r,n,o,a,l]=await Promise.all([(e=this.hass,Se(e,{type:"ha_soc/dashboard/summary"})),Be(this.hass),Oe(this.hass),He(this.hass),Ue(this.hass),Ee(this.hass),Ce(this.hass),xe(this.hass)]);this._summary=t,this._deviceOverview=s,this._integrationOverview=i,this._peripherals=r,this._security=n,this._detections=o,this._risk=a,this._users=l}catch(e){this._error=e?.message??String(e)}finally{this._loading=!1}var e}async _onAck(e){await Re(this.hass,e,"ack"),await this._load()}async _onResolve(e){await Re(this.hass,e,"resolved"),await this._load()}_nameFor(e){return e?this._users.find(t=>t.id===e)?.name??e:"unknown"}_goto(e){ge(this,e)}_onStatusTileClick(e){this._deviceStatusFilter=this._deviceStatusFilter===e?null:e,this.renderRoot.querySelector("#devices-card")?.scrollIntoView({behavior:"smooth",block:"start"})}_sortedFilteredDevices(){const e=this._deviceOverview?.devices??[],t=this._deviceSearch.trim().toLowerCase(),s=e.filter(e=>(!this._deviceStatusFilter||e.status===this._deviceStatusFilter)&&(!t||(e.name.toLowerCase().includes(t)||e.vendor.toLowerCase().includes(t)||e.os.toLowerCase().includes(t))));return rt(s,this._deviceSort,Vt.DEVICE_SORT)}_filteredIntegrations(){const e=this._integrationOverview?.integrations??[],t=this._integrationSearch.trim().toLowerCase();return rt(t?e.filter(e=>e.title.toLowerCase().includes(t)||e.domain.toLowerCase().includes(t)):e,this._integrationSort,Vt.INTEGRATION_SORT)}_postureTrendGeometry(e,t){const s=e.filter(e=>Number.isFinite(e.score)).map(e=>({...e,score:Math.max(0,Math.min(100,e.score))}));s.length||s.push({date:"Current",score:t,grade:this._summary?.posture.grade??"—"}),1===s.length&&s.push({...s[0],date:"Current"});const i=s.map(e=>e.score);let r=Math.max(0,Math.min(...i)-4),n=Math.min(100,Math.max(...i)+4);n<=r&&(r=Math.max(0,r-1),n=Math.min(100,n+1));const o=118,a=s.map((e,t)=>{return`${(e=>12+e/(s.length-1)*536)(t).toFixed(1)},${(i=e.score,o-(i-r)/(n-r)*106).toFixed(1)}`;var i}).join(" "),l=e=>{const t=/^(\d{4})-(\d{2})-(\d{2})$/.exec(e),s=t?new Date(Number(t[1]),Number(t[2])-1,Number(t[3])):new Date(e);return Number.isNaN(s.getTime())?e:s.toLocaleDateString(void 0,{month:"short",day:"numeric"})};return{points:a,area:`12,118 ${a} 548,118`,firstLabel:l(s[0].date),lastLabel:l(s[s.length-1].date),delta:s[s.length-1].score-s[0].score}}_renderReferenceOverview(){const e=this._summary?.posture,t=this._summary,s=this._deviceOverview;if(!e||!t||!s)return j;const i=(e.missing_terms??[]).map(e=>Vt.POSTURE_TERM_LABELS[e]??e),r=this._detections.filter(e=>"open"===e.status).sort((e,t)=>new Date(t.last_seen).getTime()-new Date(e.last_seen).getTime()),n=r.filter(e=>"critical"===e.severity||"high"===e.severity).length,o=s.devices.reduce((e,t)=>e+t.severity_counts.critical+t.severity_counts.high,0),a=s.devices.reduce((e,t)=>(e.critical+=t.severity_counts.critical,e.high+=t.severity_counts.high,e.medium+=t.severity_counts.medium,e.low+=t.severity_counts.low,e),{critical:0,high:0,medium:0,low:0}),l=a.critical+a.high+a.medium+a.low,h=[{label:"Critical",color:"var(--status-critical)",value:a.critical},{label:"High",color:"var(--status-serious)",value:a.high},{label:"Medium",color:"var(--status-warning)",value:a.medium},{label:"Low",color:"var(--cat-1)",value:a.low}];let c=0;const d=h.map(e=>{const t=c;return c+=l?e.value/l*100:0,`${e.color} ${t}% ${c}%`}),u=l?`conic-gradient(${d.join(", ")})`:"rgba(var(--rgb-primary-text-color, 0, 0, 0), 0.09)",p=Object.values(this._security?.sources_enabled??{}),_=p.filter(Boolean).length,g=p.length,f=e.score>=85?"good":e.score>=70?"warning":"critical",v="good"===f?"var(--status-good)":"warning"===f?"var(--status-warning)":"var(--status-critical)",m="good"===f?"Healthy":"warning"===f?"Needs attention":"At risk",y=this._postureTrendGeometry(t.posture_history,e.score),b=`${y.delta>=0?"+":""}${y.delta.toFixed(0)}`;return K`
+    `],Kt.MISCONFIG_SORT={check:e=>e.check,severity:e=>Rt(String(e.severity)),summary:e=>e.summary},Kt.COVERAGE_SORT={domain:e=>e.domain,files:e=>e.cov.scanned_files,oversize:e=>e.cov.skipped_oversize,over_cap:e=>e.cov.skipped_over_cap,parse_failures:e=>e.cov.parse_failures,scanned_at:e=>e.cov.scanned_at},Kt.SCANNER_SORT={domain:e=>e.domain,pattern:e=>e.pattern,location:e=>`${e.file}:${e.line}`,confidence:e=>At(Pt,e.confidence),cwe:e=>e.cwe},Kt.VULN_SORT={cve:e=>e.cve_id,cvss:e=>{if(null==e.cvss)return null;const t=Number(e.cvss);return Number.isNaN(t)?null:t},confidence:e=>At(Tt,e.confidence)},Kt.PORT_SORT={port:e=>e.port,proto:e=>e.proto,interface:e=>e.interface},Kt.NETSCAN_HOST_SORT={ip:e=>e.ip.split(".").map(e=>e.padStart(3,"0")).join("."),mac:e=>e.mac??null,vendor:e=>e.vendor??null,open_ports:e=>e.open_ports?.length??0},Kt.FW_RULE_SORT={action:e=>e.action,match:e=>zt(e),source:e=>e.source??"any",destination:e=>e.destination??"any",interface:e=>e.interface??"any",options:e=>It(e),family:e=>Dt(e.family)},e([pe()],Kt.prototype,"_scannerFindings",void 0),e([pe()],Kt.prototype,"_coverage",void 0),e([pe()],Kt.prototype,"_vulnFindings",void 0),e([pe()],Kt.prototype,"_misconfigFindings",void 0),e([pe()],Kt.prototype,"_probe",void 0),e([pe()],Kt.prototype,"_loading",void 0),e([pe()],Kt.prototype,"_error",void 0),e([pe()],Kt.prototype,"_scanning",void 0),e([pe()],Kt.prototype,"_scanError",void 0),e([pe()],Kt.prototype,"_exportNotice",void 0),e([pe()],Kt.prototype,"_firewall",void 0),e([pe()],Kt.prototype,"_fwDraftRules",void 0),e([pe()],Kt.prototype,"_fwBackupAck",void 0),e([pe()],Kt.prototype,"_fwSubmitting",void 0),e([pe()],Kt.prototype,"_fwError",void 0),e([pe()],Kt.prototype,"_isOwner",void 0),e([pe()],Kt.prototype,"_fwNetworks",void 0),e([pe()],Kt.prototype,"_netscan",void 0),e([pe()],Kt.prototype,"_netscanRescanSubmitting",void 0),e([pe()],Kt.prototype,"_netscanError",void 0),e([pe()],Kt.prototype,"_netscanBusy",void 0),e([pe()],Kt.prototype,"_netscanNetworkDraft",void 0),e([pe()],Kt.prototype,"_misconfigSort",void 0),e([pe()],Kt.prototype,"_scannerSort",void 0),e([pe()],Kt.prototype,"_vulnSort",void 0),e([pe()],Kt.prototype,"_portSort",void 0),e([pe()],Kt.prototype,"_fwRulesSort",void 0),e([pe()],Kt.prototype,"_coverageSort",void 0),e([pe()],Kt.prototype,"_netscanSort",void 0),e([pe()],Kt.prototype,"_openResolved",void 0),Kt=kt=e([he("ha-soc-scanner-view")],Kt);const jt={lock:"Locks",siren:"Sirens",valve:"Valves"},qt=[{key:"available",label:"Available"},{key:"partial",label:"Partial"},{key:"unavailable",label:"Unavailable"},{key:"disabled",label:"Disabled"},{key:"no_entities",label:"No entities"}],Yt=["critical","high","medium","low"],Gt={failing:"Failing",credential:"Credential issue",communication:"Communication issue",collection:"Collection issue",errors:"Logging errors",debug_logging:"Debug logging enabled",disabled:"Disabled"},Xt={failing:{label:"Unavailable",colorVar:"var(--status-critical)"},credential:{label:"Unavailable",colorVar:"var(--status-critical)"},communication:{label:"Unavailable",colorVar:"var(--status-critical)"},collection:{label:"Unavailable",colorVar:"var(--status-critical)"},errors:{label:"Warning",colorVar:"var(--status-warning)"},debug_logging:{label:"Warning",colorVar:"var(--status-warning)"},disabled:{label:"Disabled",colorVar:"var(--cat-other)"}},Jt=Object.fromEntries(Object.keys(Gt).map((e,t)=>[e,t])),Zt={critical:"critical",high:"serious",medium:"warning"};const Qt=[10,20,50,100,"all"],es=[10,20,50,100,"all"];let ts=Vt=class extends it{constructor(){super(...arguments),this._summary=null,this._deviceOverview=null,this._integrationOverview=null,this._peripherals=null,this._security=null,this._detections=[],this._risk={},this._users=[],this._loading=!0,this._error=null,this._deviceSearch="",this._deviceStatusFilter=null,this._deviceSort={key:"risk_score",dir:-1},this._devicePageSize=10,this._integrationSearch="",this._integrationSort=null,this._integrationPageSize=10,this._isOwner=!1,this._geo=null,this._geoDays=30,this._geoError=null}get viewId(){return"dashboard"}connectedCallback(){super.connectedCallback(),this._load(),this._loadOrigins()}async _loadOrigins(){const e=await ze(this.hass).catch(()=>({is_owner:!1}));if(this._isOwner=!!e.is_owner,!this._isOwner)return;const t=this._geoDays;try{const e=await((e,t)=>Se(e,{type:"ha_soc/geo/summary",days:t}))(this.hass,t);if(t!==this._geoDays)return;this._geo=e,this._geoError=null}catch(e){if(t!==this._geoDays)return;this._geo=null,this._geoError=e?.message??String(e)}}updated(){this.classList.toggle("dark",!!this.hass?.themes?.darkMode)}async _load(){this._loading=!0,this._error=null;try{const[t,s,i,r,n,o,a,l]=await Promise.all([(e=this.hass,Se(e,{type:"ha_soc/dashboard/summary"})),Be(this.hass),Oe(this.hass),He(this.hass),Ue(this.hass),Ee(this.hass,"open"),Ce(this.hass),xe(this.hass)]);this._summary=t,this._deviceOverview=s,this._integrationOverview=i,this._peripherals=r,this._security=n,this._detections=o,this._risk=a,this._users=l}catch(e){this._error=e?.message??String(e)}finally{this._loading=!1}var e}async _onAck(e){await Re(this.hass,e,"ack"),await this._load()}async _onResolve(e){await Re(this.hass,e,"resolved"),await this._load()}_nameFor(e){return e?this._users.find(t=>t.id===e)?.name??e:"unknown"}_goto(e){ge(this,e)}_showPriorityQueue(){this.renderRoot.querySelector("#priority-queue")?.scrollIntoView({behavior:"smooth",block:"start"})}_onStatusTileClick(e){this._deviceStatusFilter=this._deviceStatusFilter===e?null:e,this.renderRoot.querySelector("#devices-card")?.scrollIntoView({behavior:"smooth",block:"start"})}_sortedFilteredDevices(){const e=this._deviceOverview?.devices??[],t=this._deviceSearch.trim().toLowerCase(),s=e.filter(e=>(!this._deviceStatusFilter||e.status===this._deviceStatusFilter)&&(!t||(e.name.toLowerCase().includes(t)||e.vendor.toLowerCase().includes(t)||e.os.toLowerCase().includes(t))));return rt(s,this._deviceSort,Vt.DEVICE_SORT)}_filteredIntegrations(){const e=this._integrationOverview?.integrations??[],t=this._integrationSearch.trim().toLowerCase();return rt(t?e.filter(e=>e.title.toLowerCase().includes(t)||e.domain.toLowerCase().includes(t)):e,this._integrationSort,Vt.INTEGRATION_SORT)}_postureTrendGeometry(e,t){const s=e.filter(e=>Number.isFinite(e.score)).map(e=>({...e,score:Math.max(0,Math.min(100,e.score))}));s.length||s.push({date:"Current",score:t,grade:this._summary?.posture.grade??"—"}),1===s.length&&s.push({...s[0],date:"Current"});const i=s.map(e=>e.score);let r=Math.max(0,Math.min(...i)-4),n=Math.min(100,Math.max(...i)+4);n<=r&&(r=Math.max(0,r-1),n=Math.min(100,n+1));const o=118,a=s.map((e,t)=>{return`${(e=>12+e/(s.length-1)*536)(t).toFixed(1)},${(i=e.score,o-(i-r)/(n-r)*106).toFixed(1)}`;var i}).join(" "),l=e=>{const t=/^(\d{4})-(\d{2})-(\d{2})$/.exec(e),s=t?new Date(Number(t[1]),Number(t[2])-1,Number(t[3])):new Date(e);return Number.isNaN(s.getTime())?e:s.toLocaleDateString(void 0,{month:"short",day:"numeric"})};return{points:a,area:`12,118 ${a} 548,118`,firstLabel:l(s[0].date),lastLabel:l(s[s.length-1].date),delta:s[s.length-1].score-s[0].score}}_renderReferenceOverview(){const e=this._summary?.posture,t=this._summary,s=this._deviceOverview;if(!e||!t||!s)return j;const i=(e.missing_terms??[]).map(e=>Vt.POSTURE_TERM_LABELS[e]??e),r=this._detections.filter(e=>"open"===e.status).sort((e,t)=>new Date(t.last_seen).getTime()-new Date(e.last_seen).getTime()),n=(t.detection_severity_counts.critical??0)+(t.detection_severity_counts.high??0),o=s.devices.reduce((e,t)=>e+t.severity_counts.critical+t.severity_counts.high,0),a=s.devices.reduce((e,t)=>(e.critical+=t.severity_counts.critical,e.high+=t.severity_counts.high,e.medium+=t.severity_counts.medium,e.low+=t.severity_counts.low,e),{critical:0,high:0,medium:0,low:0}),l=a.critical+a.high+a.medium+a.low,h=[{label:"Critical",color:"var(--status-critical)",value:a.critical},{label:"High",color:"var(--status-serious)",value:a.high},{label:"Medium",color:"var(--status-warning)",value:a.medium},{label:"Low",color:"var(--cat-1)",value:a.low}];let c=0;const d=h.map(e=>{const t=c;return c+=l?e.value/l*100:0,`${e.color} ${t}% ${c}%`}),u=l?`conic-gradient(${d.join(", ")})`:"rgba(var(--rgb-primary-text-color, 0, 0, 0), 0.09)",p=Object.values(this._security?.sources_enabled??{}),_=p.filter(Boolean).length,g=p.length,f=e.score>=85?"good":e.score>=70?"warning":"critical",v="good"===f?"var(--status-good)":"warning"===f?"var(--status-warning)":"var(--status-critical)",m="good"===f?"Healthy":"warning"===f?"Needs attention":"At risk",y=this._postureTrendGeometry(t.posture_history,e.score),b=`${y.delta>=0?"+":""}${y.delta.toFixed(0)}`;return K`
       <div class="overview-heading">
         <div>
           <h2 class="section-title">Security overview</h2>
@@ -2018,9 +2018,9 @@ const he=e=>(t,s)=>{void 0!==s?s.addInitializer(()=>{customElements.define(e,t)}
           <span class="overview-kpi-value">${e.score}</span>
           <span class="overview-kpi-context">Grade ${e.grade}${e.provisional?" · provisional":" · stable"}</span>
         </div>
-        <button class="overview-kpi" type="button" @click=${()=>this._goto("audit")}>
+        <button class="overview-kpi" type="button" @click=${()=>this._showPriorityQueue()}>
           <span class="overview-kpi-label">Open detections</span>
-          <span class="overview-kpi-value" style="color:${r.length?"var(--status-critical)":"inherit"}">${r.length}</span>
+          <span class="overview-kpi-value" style="color:${t.open_detections_count?"var(--status-critical)":"inherit"}">${t.open_detections_count}</span>
           <span class="overview-kpi-context">${n} high priority</span>
         </button>
         <button class="overview-kpi" type="button" @click=${()=>this._goto("scanner")}>
@@ -2116,11 +2116,12 @@ const he=e=>(t,s)=>{void 0!==s?s.addInitializer(()=>{customElements.define(e,t)}
         </svg>
       </div>
 
-      <div class="card overview-card">
+      <div class="card overview-card" id="priority-queue">
         <div class="card-head">
           <div>
             <h3>Priority queue</h3>
             <div class="metric-context">Protected details; acknowledgement and remediation stay in this console</div>
+            ${t.open_detections_count>r.length?K`<div class="metric-context">Showing the newest ${r.length} of ${t.open_detections_count}</div>`:j}
           </div>
         </div>
         ${r.length?K`
@@ -2160,7 +2161,7 @@ const he=e=>(t,s)=>{void 0!==s?s.addInitializer(()=>{customElements.define(e,t)}
           </p>
           <button class="ha-btn" @click=${()=>this._load()}>Retry</button>
         </div>
-      `;const e=this._summary;this._deviceOverview;const t=this._integrationOverview,s=this._detections.filter(e=>"open"===e.status),i=e.entity_state_counts??{unavailable:0,unknown:0,normal_unknown:0},r=i.unavailable+i.unknown,n=this._sortedFilteredDevices(),o="all"===this._devicePageSize?n:n.slice(0,this._devicePageSize),a=e=>{this._deviceSort=e},l=e=>{this._integrationSort=e},h=this._filteredIntegrations(),c="all"===this._integrationPageSize?h:h.slice(0,this._integrationPageSize),d=[{key:"critical",color:"var(--status-critical)",value:e.detection_severity_counts.critical??0},{key:"high",color:"var(--status-serious)",value:e.detection_severity_counts.high??0},{key:"medium",color:"var(--status-warning)",value:e.detection_severity_counts.medium??0},{key:"low",color:"var(--status-good)",value:e.detection_severity_counts.low??0}],u=[{id:"posture_security",title:"Posture & Security",hideable:!1,render:()=>this._renderReferenceOverview()},{id:"device_vuln_overview",title:"Device & Vulnerability Overview",render:()=>K`
+      `;const e=this._summary;this._deviceOverview;const t=this._integrationOverview,s=e.entity_state_counts??{unavailable:0,unknown:0,normal_unknown:0},i=s.unavailable+s.unknown,r=this._sortedFilteredDevices(),n="all"===this._devicePageSize?r:r.slice(0,this._devicePageSize),o=e=>{this._deviceSort=e},a=e=>{this._integrationSort=e},l=this._filteredIntegrations(),h="all"===this._integrationPageSize?l:l.slice(0,this._integrationPageSize),c=[{key:"critical",color:"var(--status-critical)",value:e.detection_severity_counts.critical??0},{key:"high",color:"var(--status-serious)",value:e.detection_severity_counts.high??0},{key:"medium",color:"var(--status-warning)",value:e.detection_severity_counts.medium??0},{key:"low",color:"var(--status-good)",value:e.detection_severity_counts.low??0}],d=[{id:"posture_security",title:"Posture & Security",hideable:!1,render:()=>this._renderReferenceOverview()},{id:"device_vuln_overview",title:"Device & Vulnerability Overview",render:()=>K`
       <h2 class="section-title">Operational detail</h2>
       <p class="section-subtitle">Entity-state reliability and security-source health behind the overview.</p>
       <div class="row2">
@@ -2170,20 +2171,20 @@ const he=e=>(t,s)=>{void 0!==s?s.addInitializer(()=>{customElements.define(e,t)}
               <h3>Entity reliability</h3>
               <div class="metric-context">Unavailable and unknown entity states</div>
             </div>
-            <div class="metric-number">${r.toLocaleString()}</div>
+            <div class="metric-number">${i.toLocaleString()}</div>
           </div>
           <div class="identity-grid" style="grid-template-columns:repeat(3,minmax(0,1fr));">
             <div class="identity-stat">
               <div class="metric-label">Unavailable</div>
-              <div class="value" style="color:var(--status-critical)">${i.unavailable.toLocaleString()}</div>
+              <div class="value" style="color:var(--status-critical)">${s.unavailable.toLocaleString()}</div>
             </div>
             <div class="identity-stat">
               <div class="metric-label">Unknown</div>
-              <div class="value" style="color:var(--status-warning)">${i.unknown.toLocaleString()}</div>
+              <div class="value" style="color:var(--status-warning)">${s.unknown.toLocaleString()}</div>
             </div>
             <div class="identity-stat" title="Buttons, scenes, events, notify and similar entities rest at unknown; not counted above">
               <div class="metric-label">Unknown by design</div>
-              <div class="value">${(i.normal_unknown??0).toLocaleString()}</div>
+              <div class="value">${(s.normal_unknown??0).toLocaleString()}</div>
             </div>
           </div>
         </div>
@@ -2225,19 +2226,19 @@ const he=e=>(t,s)=>{void 0!==s?s.addInitializer(()=>{customElements.define(e,t)}
           </div>
         </div>
 
-        <div class="card clickable" @click=${()=>this._goto("audit")} title="View audit / detections">
+        <div class="card clickable" @click=${()=>this._showPriorityQueue()} title="View the priority queue">
           <div class="card-head">
             <div>
               <h3>Detection coverage</h3>
-              <div class="metric-context">${s.length} currently open</div>
+              <div class="metric-context">Open detections by severity</div>
             </div>
-            <div class="metric-number">${this._detections.length}</div>
+            <div class="metric-number">${e.open_detections_count}</div>
           </div>
           <div class="severity-track" aria-label="Detections by severity">
-            ${d.map(e=>K`<span style="width:${this._detections.length?e.value/this._detections.length*100:0}%;background:${e.color}"></span>`)}
+            ${c.map(t=>K`<span style="width:${e.open_detections_count?t.value/e.open_detections_count*100:0}%;background:${t.color}"></span>`)}
           </div>
           <div class="compact-legend">
-            ${d.map(e=>K`
+            ${c.map(e=>K`
                 <div class="item">
                   <span class="swatch" style="background:${e.color}"></span>${e.key}
                   <strong>${e.value}</strong>
@@ -2272,21 +2273,21 @@ const he=e=>(t,s)=>{void 0!==s?s.addInitializer(()=>{customElements.define(e,t)}
               @input=${e=>this._deviceSearch=e.target.value}
             />
           </div>
-          ${0===n.length?K`<div class="empty">No devices found.</div>`:K`
+          ${0===r.length?K`<div class="empty">No devices found.</div>`:K`
                 <div style="overflow-x:auto;">
                   <table>
                     <thead>
                       <tr>
-                        ${nt("Health","status",this._deviceSort,a)}
-                        ${nt("Device","name",this._deviceSort,a)}
-                        ${nt("Vendor","vendor",this._deviceSort,a)}
-                        ${nt("Risk Score","risk_score",this._deviceSort,a,{numeric:!0})}
-                        ${nt("Total","total_findings",this._deviceSort,a,{numeric:!0})}
-                        ${nt("Severity","severity",this._deviceSort,a)}
+                        ${nt("Health","status",this._deviceSort,o)}
+                        ${nt("Device","name",this._deviceSort,o)}
+                        ${nt("Vendor","vendor",this._deviceSort,o)}
+                        ${nt("Risk Score","risk_score",this._deviceSort,o,{numeric:!0})}
+                        ${nt("Total","total_findings",this._deviceSort,o,{numeric:!0})}
+                        ${nt("Severity","severity",this._deviceSort,o)}
                       </tr>
                     </thead>
                     <tbody>
-                      ${o.map(e=>K`
+                      ${n.map(e=>K`
                           <tr
                             class="clickable"
                             title="Open in Home Assistant's Devices page"
@@ -2324,7 +2325,7 @@ const he=e=>(t,s)=>{void 0!==s?s.addInitializer(()=>{customElements.define(e,t)}
                 </div>
                 <div class="devices-footer">
                   <span
-                    >Showing ${o.length} of ${n.length} device${1===n.length?"":"s"}</span
+                    >Showing ${n.length} of ${r.length} device${1===r.length?"":"s"}</span
                   >
                   <select
                     .value=${String(this._devicePageSize)}
@@ -2356,17 +2357,17 @@ const he=e=>(t,s)=>{void 0!==s?s.addInitializer(()=>{customElements.define(e,t)}
                     @input=${e=>this._integrationSearch=e.target.value}
                   />
                 </div>
-                ${0===h.length?K`<div class="empty">No integration matches "${this._integrationSearch}".</div>`:K`
+                ${0===l.length?K`<div class="empty">No integration matches "${this._integrationSearch}".</div>`:K`
                       <div style="overflow-x:auto;">
                         <table>
                           <thead>
                             <tr>
-                              ${nt("Integration","title",this._integrationSort,l)}
-                              ${nt("Severity","severity",this._integrationSort,l)}
+                              ${nt("Integration","title",this._integrationSort,a)}
+                              ${nt("Severity","severity",this._integrationSort,a)}
                             </tr>
                           </thead>
                           <tbody>
-                            ${c.map(e=>{const t=Xt[e.issue_category];return K`
+                            ${h.map(e=>{const t=Xt[e.issue_category];return K`
                                 <tr
                                   class="clickable"
                                   title="${e.title} — ${Gt[e.issue_category]}. Open in Home Assistant's Devices page"
@@ -2387,7 +2388,7 @@ const he=e=>(t,s)=>{void 0!==s?s.addInitializer(()=>{customElements.define(e,t)}
                       </div>
                       <div class="devices-footer">
                         <span
-                          >Showing ${c.length} of ${h.length} integration${1===h.length?"":"s"}</span
+                          >Showing ${h.length} of ${l.length} integration${1===l.length?"":"s"}</span
                         >
                         <select
                           .value=${String(this._integrationPageSize)}
@@ -2404,7 +2405,7 @@ const he=e=>(t,s)=>{void 0!==s?s.addInitializer(()=>{customElements.define(e,t)}
               `}
         </div>
       </div>
-        `}];return this._isOwner&&u.push({id:"access_geography",title:"Login and threat origins",render:()=>this._renderOrigins()}),this._renderSections(u)}_countryName(e){try{return new Intl.DisplayNames(void 0,{type:"region"}).of(e)??e}catch{return e}}_renderOriginLayer(e,t,s){const i=Math.max(...s.countries.map(e=>e.count),1),r=[s.unlocated?`${s.unlocated} unlocated`:"",s.local?`${s.local} from the local network`:""].filter(Boolean);return K`
+        `}];return this._isOwner&&d.push({id:"access_geography",title:"Login and threat origins",render:()=>this._renderOrigins()}),this._renderSections(d)}_countryName(e){try{return new Intl.DisplayNames(void 0,{type:"region"}).of(e)??e}catch{return e}}_renderOriginLayer(e,t,s){const i=Math.max(...s.countries.map(e=>e.count),1),r=[s.unlocated?`${s.unlocated} unlocated`:"",s.local?`${s.local} from the local network`:""].filter(Boolean);return K`
       <div class="card">
         <div class="card-head">
           <div>
@@ -2466,11 +2467,11 @@ const he=e=>(t,s)=>{void 0!==s?s.addInitializer(()=>{customElements.define(e,t)}
               </span>`:K`<span class="state-pill good">All clear</span>`}
         </div>
         <div class="security-health-grid">
-          ${Object.entries(jt).filter(([t])=>e.sources_enabled[t]??!0).map(([e,s])=>{const i=t[e]??[],r=i.filter(e=>e.problem),n=r.length,o=i.filter(e=>e.low_battery).length,a=r.slice(0,8).map(e=>`${e.entity_id}: ${e.reason??e.state??"problem"}`);n>8&&a.push(`and ${n-8} more`);const l=i.length?[`View ${s.toLowerCase()} in Home Assistant's Devices page`,...a].join("\n"):"";return K`
+          ${Object.entries(jt).filter(([t])=>e.sources_enabled[t]??!0).map(([e,s])=>{const i=t[e]??[],r=i.filter(e=>e.problem),n=r.length,o=i.filter(e=>e.low_battery).length,a=r.slice(0,8).map(e=>`${e.entity_id}: ${e.reason??e.state??"problem"}`);n>8&&a.push(`and ${n-8} more`);const l=i.length?[`View ${s.toLowerCase()} in Home Assistant's Entities page`,...a].join("\n"):"";return K`
                 <div
                   class="security-source-tile ${i.length?"clickable":""}"
                   title=${l}
-                  @click=${()=>i.length&&fe(function(e){return`/config/devices/dashboard?historyBack=1&domain=${e}`}(e))}
+                  @click=${()=>i.length&&fe(function(e){return`/config/entities?historyBack=1&entity_domain=${e}`}(e))}
                 >
                   <div class="label">${s}</div>
                   <div class="value" style="color:${n?"var(--error-color,#db4437)":"inherit"}">
@@ -2952,6 +2953,11 @@ const he=e=>(t,s)=>{void 0!==s?s.addInitializer(()=>{customElements.define(e,t)}
       .status-tile.available {
         background: rgba(12, 163, 12, 0.11);
         color: var(--status-good);
+      }
+      /* Scroll targets stop below the panel's sticky tab bar. */
+      #priority-queue,
+      #devices-card {
+        scroll-margin-top: 64px;
       }
       .priority-table-wrap {
         overflow-x: auto;

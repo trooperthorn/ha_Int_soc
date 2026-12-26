@@ -103,3 +103,30 @@ def test_panel_offers_reload_when_server_bundle_is_newer() -> None:
     bundle = _text(BUNDLE)
     assert "bundle_token" in bundle
     assert "HA SOC was updated on the server" in bundle
+
+
+def test_overview_detection_numbers_come_from_the_server_summary() -> None:
+    """The fetched rows stop at 200, so a count taken from them is wrong on a busy
+    system; the queue asks for open detections only for the same reason."""
+    dashboard = _text(DASHBOARD)
+    assert 'fetchDetections(this.hass, "open")' in dashboard
+    assert "${openDetections.length}</span>" not in dashboard
+    assert "this._detections.length}" not in dashboard
+    assert "summary.open_detections_count" in dashboard
+
+
+def test_detection_links_go_to_the_priority_queue() -> None:
+    """The Audit Log has no list of detections; the queue on this page is the only one."""
+    dashboard = _text(DASHBOARD)
+    assert '_goto("audit")' not in dashboard
+    assert dashboard.count("@click=${() => this._showPriorityQueue()}") == 2
+    assert 'id="priority-queue"' in dashboard
+
+
+def test_security_tiles_filter_entities_by_entity_domain() -> None:
+    """On Home Assistant's devices and entities pages `domain` means the integration;
+    `entity_domain`, on the entities page only, means lock, valve or siren."""
+    nav = _text(FRONTEND / "src" / "nav.ts")
+    assert "/config/entities?historyBack=1&entity_domain=${domain}" in nav
+    assert "/config/devices/dashboard?historyBack=1&domain=" not in nav
+    assert "/config/entities?historyBack=1&entity_domain=" in _text(BUNDLE)

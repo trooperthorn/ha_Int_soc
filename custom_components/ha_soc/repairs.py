@@ -21,7 +21,7 @@ except ImportError:  # pragma: no cover - older/newer core layout fallback
     except ImportError:
         TOKEN_TYPE_LONG_LIVED_ACCESS_TOKEN = "long_lived_access_token"
 
-from .const import DOMAIN
+from .const import DOMAIN, OPEN_FINDING_STATUSES
 from .mfa_policy import STATE_MISSING, mfa_state
 from .store import HaSocData
 
@@ -192,7 +192,7 @@ async def async_sync_vuln_issues(hass: HomeAssistant, findings: list[dict]) -> N
 
     by_device: dict[str, list[dict]] = {}
     for finding in findings:
-        if finding.get("status") == "dismissed":
+        if finding.get("status") not in OPEN_FINDING_STATUSES:
             continue
         severity = finding.get("severity")
         if severity not in ("critical", "high"):

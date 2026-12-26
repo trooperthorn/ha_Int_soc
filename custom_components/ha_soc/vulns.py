@@ -22,6 +22,7 @@ import homeassistant.util.dt as dt_util
 
 from .const import (
     CONF_NVD_API_KEY,
+    OPEN_FINDING_STATUSES,
     SEVERITY_CRITICAL,
     SEVERITY_HIGH,
     SEVERITY_INFO,
@@ -212,6 +213,7 @@ class DeviceVulnerabilityTracker:
         ]
         devices_by_id = {device.id: device for device in physical_devices}
 
+        self._reopen_findings_for_returned_devices(devices_by_id)
         findings: list[dict] = []
         findings.extend(self._check_firmware_currency(devices_by_id))
         self._resolve_findings_for_removed_devices(devices_by_id)
@@ -250,7 +252,7 @@ class DeviceVulnerabilityTracker:
 
         findings_by_device: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for finding in self.store.data.get(FINDINGS_TABLE, {}).values():
-            if finding.get("status") == STATUS_DISMISSED:
+            if finding.get("status") not in OPEN_FINDING_STATUSES:
                 continue
             findings_by_device[finding["device_id"]].append(finding)
 
@@ -430,6 +432,26 @@ class DeviceVulnerabilityTracker:
                 by_user_id=None, note="device_removed", at=now_iso,
             )
             finding["resolved_reason"] = "device_removed"
+
+    def _reopen_findings_for_returned_devices(self, devices_by_id: dict[str, dr.DeviceEntry]) -> None:
+        """Undo _resolve_findings_for_removed_devices for a device that is back: its
+        match string may not be fetched again for MATCH_STRING_CACHE_TTL. Runs before the
+        firmware check, which then closes any firmware finding that no longer applies.
+        """
+        now_iso = dt_util.utcnow().isoformat()
+        for finding_id, finding in self.store.data.get(FINDINGS_TABLE, {}).items():
+            if (
+                finding.get("status") != STATUS_RESOLVED
+                or finding.get("status_by") is not None
+                or finding.get("resolved_reason") != "device_removed"
+                or finding.get("device_id") not in devices_by_id
+            ):
+                continue
+            self.store.async_set_finding_status(
+                FINDINGS_TABLE, finding_id, STATUS_NEW,
+                by_user_id=None, note="device_returned", at=now_iso,
+            )
+            del finding["resolved_reason"]
 
     async def _async_correlate_cves(self, devices: list[dr.DeviceEntry]) -> list[dict]:
         now = dt_util.utcnow()

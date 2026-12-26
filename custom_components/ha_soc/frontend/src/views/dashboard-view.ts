@@ -9,7 +9,7 @@ import {
   navigateToHaPath,
   deviceDetailPath,
   devicesForIntegrationPath,
-  devicesForDomainPath,
+  entitiesForDomainPath,
   SocTab,
 } from "../nav";
 import {
@@ -574,6 +574,11 @@ export class HaSocDashboardView extends HaSocCustomizableView {
         background: rgba(12, 163, 12, 0.11);
         color: var(--status-good);
       }
+      /* Scroll targets stop below the panel's sticky tab bar. */
+      #priority-queue,
+      #devices-card {
+        scroll-margin-top: 64px;
+      }
       .priority-table-wrap {
         overflow-x: auto;
       }
@@ -801,7 +806,7 @@ export class HaSocDashboardView extends HaSocCustomizableView {
           fetchDashboardIntegrations(this.hass),
           fetchPeripherals(this.hass),
           fetchSecurityHealth(this.hass),
-          fetchDetections(this.hass),
+          fetchDetections(this.hass, "open"),
           fetchRisk(this.hass),
           fetchUsers(this.hass),
         ]);
@@ -838,6 +843,10 @@ export class HaSocDashboardView extends HaSocCustomizableView {
 
   private _goto(tab: SocTab) {
     navigate(this, tab);
+  }
+
+  private _showPriorityQueue() {
+    this.renderRoot.querySelector("#priority-queue")?.scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
   private _onStatusTileClick(status: DeviceStatus) {
@@ -957,9 +966,8 @@ export class HaSocDashboardView extends HaSocCustomizableView {
     const openDetections = this._detections
       .filter((detection) => detection.status === "open")
       .sort((a, b) => new Date(b.last_seen).getTime() - new Date(a.last_seen).getTime());
-    const highPriorityDetections = openDetections.filter(
-      (detection) => detection.severity === "critical" || detection.severity === "high"
-    ).length;
+    const highPriorityDetections =
+      (summary.detection_severity_counts.critical ?? 0) + (summary.detection_severity_counts.high ?? 0);
     const criticalHighFindings = devices.devices.reduce(
       (total, device) => total + device.severity_counts.critical + device.severity_counts.high,
       0
@@ -1019,9 +1027,9 @@ export class HaSocDashboardView extends HaSocCustomizableView {
           <span class="overview-kpi-value">${posture.score}</span>
           <span class="overview-kpi-context">Grade ${posture.grade}${posture.provisional ? " · provisional" : " · stable"}</span>
         </div>
-        <button class="overview-kpi" type="button" @click=${() => this._goto("audit")}>
+        <button class="overview-kpi" type="button" @click=${() => this._showPriorityQueue()}>
           <span class="overview-kpi-label">Open detections</span>
-          <span class="overview-kpi-value" style="color:${openDetections.length ? "var(--status-critical)" : "inherit"}">${openDetections.length}</span>
+          <span class="overview-kpi-value" style="color:${summary.open_detections_count ? "var(--status-critical)" : "inherit"}">${summary.open_detections_count}</span>
           <span class="overview-kpi-context">${highPriorityDetections} high priority</span>
         </button>
         <button class="overview-kpi" type="button" @click=${() => this._goto("scanner")}>
@@ -1125,11 +1133,14 @@ export class HaSocDashboardView extends HaSocCustomizableView {
         </svg>
       </div>
 
-      <div class="card overview-card">
+      <div class="card overview-card" id="priority-queue">
         <div class="card-head">
           <div>
             <h3>Priority queue</h3>
             <div class="metric-context">Protected details; acknowledgement and remediation stay in this console</div>
+            ${summary.open_detections_count > openDetections.length
+              ? html`<div class="metric-context">Showing the newest ${openDetections.length} of ${summary.open_detections_count}</div>`
+              : nothing}
           </div>
         </div>
         ${!openDetections.length
@@ -1201,8 +1212,6 @@ export class HaSocDashboardView extends HaSocCustomizableView {
     const s = this._summary;
     const d = this._deviceOverview;
     const integ = this._integrationOverview;
-    const openDetections = this._detections.filter((det) => det.status === "open");
-
     const entityCounts = s.entity_state_counts ?? { unavailable: 0, unknown: 0, normal_unknown: 0, total: 0 };
     const failedUnknownTotal = entityCounts.unavailable + entityCounts.unknown;
 
@@ -1314,17 +1323,17 @@ export class HaSocDashboardView extends HaSocCustomizableView {
           </div>
         </div>
 
-        <div class="card clickable" @click=${() => this._goto("audit")} title="View audit / detections">
+        <div class="card clickable" @click=${() => this._showPriorityQueue()} title="View the priority queue">
           <div class="card-head">
             <div>
               <h3>Detection coverage</h3>
-              <div class="metric-context">${openDetections.length} currently open</div>
+              <div class="metric-context">Open detections by severity</div>
             </div>
-            <div class="metric-number">${this._detections.length}</div>
+            <div class="metric-number">${s.open_detections_count}</div>
           </div>
           <div class="severity-track" aria-label="Detections by severity">
             ${detSegments.map(
-              (seg) => html`<span style="width:${this._detections.length ? (seg.value / this._detections.length) * 100 : 0}%;background:${seg.color}"></span>`
+              (seg) => html`<span style="width:${s.open_detections_count ? (seg.value / s.open_detections_count) * 100 : 0}%;background:${seg.color}"></span>`
             )}
           </div>
           <div class="compact-legend">
@@ -1691,7 +1700,7 @@ export class HaSocDashboardView extends HaSocCustomizableView {
               if (problems > 8) reasonLines.push(`and ${problems - 8} more`);
               const tileTitle = rows.length
                 ? [
-                    `View ${label.toLowerCase()} in Home Assistant's Devices page`,
+                    `View ${label.toLowerCase()} in Home Assistant's Entities page`,
                     ...reasonLines,
                   ].join("\n")
                 : "";
@@ -1699,7 +1708,7 @@ export class HaSocDashboardView extends HaSocCustomizableView {
                 <div
                   class="security-source-tile ${rows.length ? "clickable" : ""}"
                   title=${tileTitle}
-                  @click=${() => rows.length && navigateToHaPath(devicesForDomainPath(domain))}
+                  @click=${() => rows.length && navigateToHaPath(entitiesForDomainPath(domain))}
                 >
                   <div class="label">${label}</div>
                   <div class="value" style="color:${problems ? "var(--error-color,#db4437)" : "inherit"}">

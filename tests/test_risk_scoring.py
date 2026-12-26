@@ -229,3 +229,20 @@ async def test_posture_provisional_until_complete(hass: HomeAssistant, store: Ha
     store.data["vuln_findings"].clear()
     result = await engine.async_compute_posture()
     assert result["provisional"] is False
+
+
+async def test_posture_counts_only_open_vulnerability_findings(
+    hass: HomeAssistant, store: HaSocData
+) -> None:
+    """A resolved or dismissed vulnerability no longer lowers the posture score."""
+    findings = store.data["vuln_findings"]
+    for index in range(5):
+        findings[f"resolved{index}"] = {"status": "resolved", "cvss": 9.8}
+    findings["dismissed"] = {"status": "dismissed", "cvss": 9.8}
+    result = await _engine(hass, store).async_compute_posture()
+    assert result["breakdown"]["p_vuln"] == 0
+
+    findings["new"] = {"status": "new", "cvss": 9.8}
+    findings["confirmed"] = {"status": "confirmed", "cvss": 7.5}
+    result = await _engine(hass, store).async_compute_posture()
+    assert result["breakdown"]["p_vuln"] == 35

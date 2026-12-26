@@ -409,3 +409,18 @@ def test_scan_custom_components_sync_behavior(tmp_path) -> None:
 
     # Missing root: empty result, never an exception.
     assert _scan_custom_components_sync(str(tmp_path / "nope")) == ([], {})
+
+
+async def test_scanner_count_leaves_out_closed_findings(
+    hass: HomeAssistant, entry: MockConfigEntry
+) -> None:
+    store = entry.runtime_data.store
+    store.data["scanner_findings"] = {
+        status: {"id": status, "domain": DOMAIN, "status": status}
+        for status in ("new", "confirmed", "resolved", "dismissed")
+    }
+
+    overview = await async_integration_security_overview(hass, store, entry.runtime_data.secrets)
+
+    row = next(r for r in overview["integrations"] if r["domain"] == DOMAIN)
+    assert row["scanner_findings"] == 2
