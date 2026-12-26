@@ -203,7 +203,18 @@ class DeviceVulnerabilityTracker:
 
     async def async_run_scan(self) -> list[dict]:
         async with self._scan_lock:
-            return await self._async_run_scan_locked()
+            findings = await self._async_run_scan_locked()
+            self.store.async_note_vuln_scan_completed(dt_util.utcnow().isoformat())
+            return findings
+
+    def scan_due(self, interval: timedelta) -> bool:
+        """True when no scan is running and none completed within the interval."""
+        if self._scan_lock.locked():
+            return False
+        stored = self.store.data["vulns_meta"].get("last_scan_completed_at")
+        last = dt_util.parse_datetime(stored) if stored else None
+        # abs(): a time stored while the clock was far ahead must not stop the scans.
+        return last is None or abs(dt_util.utcnow() - last) >= interval
 
     async def _async_run_scan_locked(self) -> list[dict]:
         registry = dr.async_get(self.hass)

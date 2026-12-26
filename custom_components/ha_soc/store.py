@@ -193,6 +193,8 @@ class StoreData(TypedDict):
     posture_terms: dict[str, str]
     # {"last_pass_completed_at": ISO}, written by detections.py, read by risk.py
     detections_meta: dict[str, Any]
+    # {"last_scan_completed_at": ISO}, written and read by vulns.py; empty until the first scan
+    vulns_meta: dict[str, Any]
     # config_entry_id -> rolling 24h health counters (health.py writes, risk.py reads)
     integration_health: dict[str, dict[str, Any]]
     # user_id -> ISO timestamp MFA non-compliance was first observed; cleared on compliance
@@ -322,6 +324,7 @@ def default_store_data() -> StoreData:
         posture_history=[],
         posture_terms={},
         detections_meta={},
+        vulns_meta={},
         integration_health={},
         mfa_grace_started={},
         mfa_overrides={},
@@ -810,6 +813,11 @@ class HaSocData:
     def async_note_detection_pass_completed(self, at_iso: str) -> None:
         """Record that a detection pass finished (read by risk.py)."""
         self.data["detections_meta"]["last_pass_completed_at"] = at_iso
+        self.async_schedule_save()
+
+    def async_note_vuln_scan_completed(self, at_iso: str) -> None:
+        """Record that a vulnerability scan finished (read by vulns.py)."""
+        self.data["vulns_meta"]["last_scan_completed_at"] = at_iso
         self.async_schedule_save()
 
     def async_prune_evidence(self, now: datetime) -> dict[str, int]:

@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from freezegun.api import FrozenDateTimeFactory
 from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
 
 from homeassistant.core import HomeAssistant
@@ -107,7 +108,9 @@ async def test_repairs_issue_only_for_open_vulnerability_findings(hass: HomeAssi
     assert issues == {"device_vulnerability_open": "1"}
 
 
-async def test_repairs_issue_stays_while_the_stored_finding_is_open(hass: HomeAssistant) -> None:
+async def test_repairs_issue_stays_while_the_stored_finding_is_open(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
     """A scan writes nothing for a device whose match string is cached or whose finding it
     reopened, so the periodic sync must read the stored findings."""
     entry = MockConfigEntry(domain=DOMAIN, data={}, title="HA SOC")
@@ -146,11 +149,12 @@ async def test_repairs_issue_stays_while_the_stored_finding_is_open(hass: HomeAs
         patch.object(entry.runtime_data.vulns, "_async_query_nvd", query),
         patch("custom_components.ha_soc.vulns.asyncio.sleep", new=AsyncMock()),
     ):
-        for scan in (1, 2):
-            async_fire_time_changed(
-                hass, dt_util.utcnow() + scan * VULN_SCAN_INTERVAL, fire_all=True
-            )
+        for _ in range(2):
+            scanned_before = store.data["vulns_meta"]["last_scan_completed_at"]
+            freezer.tick(VULN_SCAN_INTERVAL)
+            async_fire_time_changed(hass, dt_util.utcnow())
             await hass.async_block_till_done(wait_background_tasks=True)
+            assert store.data["vulns_meta"]["last_scan_completed_at"] > scanned_before
             issue_ids_per_scan.append(_vuln_issue_ids(hass))
 
     # The second scan took the match string from the cache.
@@ -164,12 +168,13 @@ async def test_repairs_issue_stays_while_the_stored_finding_is_open(hass: HomeAs
 async def test_setup_restores_repairs_issues_from_stored_findings(
     hass: HomeAssistant, hass_storage: dict[str, Any]
 ) -> None:
-    """Core drops these issues at a restart and the first periodic scan is a day away."""
+    """Core drops these issues at a restart and the next periodic scan can be a day away."""
     hass_storage[STORAGE_KEY] = {
         "version": STORAGE_VERSION_MAJOR,
         "minor_version": STORAGE_VERSION_MINOR,
         "key": STORAGE_KEY,
         "data": {
+            "vulns_meta": {"last_scan_completed_at": dt_util.utcnow().isoformat()},
             "vuln_findings": {
                 status: {
                     "id": status, "device_id": f"device_{status}", "severity": "high",
