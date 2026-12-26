@@ -334,6 +334,49 @@ async def test_firmware_outdated_finding_resolves_when_no_longer_outdated(
     assert tracker.store.data["vuln_findings"][finding_id]["status"] == "resolved"
 
 
+@pytest.mark.parametrize(
+    ("states", "expected"),
+    [
+        (["unavailable"], "new"),
+        (["unknown"], "new"),
+        ([None], "new"),
+        (["off", "unavailable"], "new"),
+        (["off", "off"], "resolved"),
+    ],
+)
+async def test_firmware_finding_closes_only_when_every_firmware_entity_is_off(
+    hass: HomeAssistant,
+    tracker: DeviceVulnerabilityTracker,
+    states: list[str | None],
+    expected: str,
+) -> None:
+    """None is an update entity that is registered but has no state (not loaded)."""
+    from homeassistant.helpers import entity_registry as er
+
+    entry = MockConfigEntry(domain=DOMAIN, data={}, title="HA SOC")
+    entry.add_to_hass(hass)
+    device = dr.async_get(hass).async_get_or_create(
+        config_entry_id=entry.entry_id, identifiers={(DOMAIN, "dev-1")}, name="Dev"
+    )
+    for index, state in enumerate(states):
+        fw_entity = er.async_get(hass).async_get_or_create(
+            "update", DOMAIN, f"dev-1-fw-{index}", device_id=device.id, config_entry=entry,
+            original_device_class="firmware",
+        )
+        if state is not None:
+            hass.states.async_set(fw_entity.entity_id, state, {"device_class": "firmware"})
+
+    finding_id = f"{device.id}:firmware_outdated"
+    tracker.store.data["vuln_findings"][finding_id] = {
+        "id": finding_id, "device_id": device.id, "severity": "medium", "status": "new",
+    }
+
+    with patch.object(tracker, "_async_correlate_cves", AsyncMock(return_value=[])):
+        await tracker.async_run_scan()
+
+    assert tracker.store.data["vuln_findings"][finding_id]["status"] == expected
+
+
 async def test_finding_resolves_when_device_removed_from_registry(
     hass: HomeAssistant, tracker: DeviceVulnerabilityTracker
 ) -> None:
