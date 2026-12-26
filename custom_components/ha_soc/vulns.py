@@ -18,6 +18,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.entity import get_device_class
 import homeassistant.util.dt as dt_util
 
 from .const import (
@@ -345,8 +346,6 @@ class DeviceVulnerabilityTracker:
         entity_registry = er.async_get(self.hass)
         now_iso = dt_util.utcnow().isoformat()
         findings: list[dict] = []
-        # device ids with an active (state == "on") firmware_outdated finding this pass.
-        outdated_device_ids: set[str] = set()
 
         for state in self.hass.states.async_all("update"):
             if state.attributes.get("device_class") != "firmware":
@@ -383,37 +382,46 @@ class DeviceVulnerabilityTracker:
             }
             self.store.async_upsert_finding(FINDINGS_TABLE, finding_id, finding)
             findings.append(finding)
-            outdated_device_ids.add(device.id)
 
-        self._resolve_no_longer_outdated_firmware(devices_by_id, outdated_device_ids, now_iso)
+        self._resolve_no_longer_outdated_firmware(devices_by_id, now_iso)
 
         return findings
 
     def _resolve_no_longer_outdated_firmware(
         self,
         devices_by_id: dict[str, dr.DeviceEntry],
-        outdated_device_ids: set[str],
         now_iso: str,
     ) -> None:
-        """Auto-clear firmware_outdated findings whose device's update entity is
-        no longer in state "on" — the negative case _check_firmware_currency
-        itself only ever upserts, never resolves.
+        """Auto-clear firmware_outdated findings whose device reports its firmware
+        as current — the negative case _check_firmware_currency itself only ever
+        upserts, never resolves.
         """
         for finding_id, finding in list(self.store.data.get(FINDINGS_TABLE, {}).items()):
             if not finding_id.endswith(":firmware_outdated"):
                 continue
             device_id = finding.get("device_id")
-            if device_id in outdated_device_ids:
-                continue
             if device_id not in devices_by_id:
                 # Handled separately by _resolve_findings_for_removed_devices.
                 continue
             if finding.get("status") in (STATUS_DISMISSED, STATUS_CONFIRMED, STATUS_RESOLVED):
                 continue
+            if not self._firmware_reported_current(device_id):
+                continue
             self.store.async_set_finding_status(
                 FINDINGS_TABLE, finding_id, STATUS_RESOLVED,
                 by_user_id=None, note="firmware_current", at=now_iso,
             )
+
+    def _firmware_reported_current(self, device_id: str) -> bool:
+        """True when every enabled firmware update entity of the device is "off";
+        an unavailable, unknown or not loaded one says nothing about the firmware."""
+        states = [
+            self.hass.states.get(entry.entity_id)
+            for entry in er.async_entries_for_device(er.async_get(self.hass), device_id)
+            if entry.domain == "update"
+            and get_device_class(self.hass, entry.entity_id) == "firmware"
+        ]
+        return bool(states) and all(state and state.state == "off" for state in states)
 
     def _resolve_findings_for_removed_devices(self, devices_by_id: dict[str, dr.DeviceEntry]) -> None:
         """Resolve ALL findings (any type) whose device_id no longer exists in the

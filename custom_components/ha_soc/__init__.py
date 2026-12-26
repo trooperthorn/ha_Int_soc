@@ -362,8 +362,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: HaSocConfigEntry) -> boo
 
     async def _async_vuln_scan(_now=None) -> None:
         try:
-            findings = await vulns.async_run_scan()
-            await async_sync_vuln_issues(hass, findings)
+            await vulns.async_run_scan()
+            # The scan returns only what it wrote; other stored findings are still open.
+            await async_sync_vuln_issues(hass, list(store.data["vuln_findings"].values()))
         except Exception:  # noqa: BLE001
             _LOGGER.exception("HA SOC vulnerability scan failed")
         finally:
