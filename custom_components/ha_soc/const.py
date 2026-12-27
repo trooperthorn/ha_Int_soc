@@ -5,6 +5,7 @@ stay next to the code that uses them.
 """
 from __future__ import annotations
 
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import Platform
 
 DOMAIN = "ha_soc"
@@ -359,6 +360,15 @@ STATUS_DISMISSED = "dismissed"
 STATUS_RESOLVED = "resolved"
 # Resolved and dismissed findings never count toward a score or a total.
 OPEN_FINDING_STATUSES = (STATUS_NEW, STATUS_CONFIRMED)
+
+# Config entry states that count as failing, as stored in an integration health row.
+FAILING_ENTRY_STATES = frozenset(
+    {
+        ConfigEntryState.SETUP_ERROR.value,
+        ConfigEntryState.MIGRATION_ERROR.value,
+        ConfigEntryState.FAILED_UNLOAD.value,
+    }
+)
 
 DETECTION_OPEN = "open"
 DETECTION_ACK = "ack"

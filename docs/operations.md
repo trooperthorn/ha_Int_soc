@@ -166,7 +166,7 @@ The directory is 0o700 and every file (day files, `chain_head.json`, its `.tmp`)
 | --- | --- | --- |
 | `DETAIL_ITEMS_CAP` | 100 | Item lists in a finding's detail are capped so one pathological install cannot bloat the store and WS payload; `total_count` carries the true count (work plan item 4.4). |
 | `MIN_TRUSTED_PROXY_V4_PREFIX` / `V6` | 24 / 64 | Any `trusted_proxies` network broader than these is flagged (work plan item 4.2). |
-| `COLLECTION_UNAVAILABLE_RATIO_THRESHOLD` | 0.2 | A loaded, non-retrying integration with more than this fraction of entities unavailable is flagged "collection". |
+| `COLLECTION_UNAVAILABLE_RATIO_THRESHOLD` | 0.2 | A loaded, non-retrying integration with more than this fraction of entities unavailable or without a value is flagged "collection". Buttons, scenes, events and similar entities that were never used do not count. |
 | `ERROR_COUNT_ISSUE_THRESHOLD` | 5 | A loaded integration logging more than this many WARNING+ records in 24 h is flagged "errors". |
 | `PROBE_NOT_REPORTING_GRACE` | 30 minutes | How long the Probe can be installed and running without reporting before a Repairs issue; generous because the add-on retries every 30 s to 5 min on a rejected report. |
 | `STARTUP_GRACE` | constant | Sweeps do not evaluate until Home Assistant finished starting plus this. |

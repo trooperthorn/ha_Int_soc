@@ -24,7 +24,7 @@ from homeassistant.config_entries import (
     ConfigEntryChange,
     ConfigEntryState,
 )
-from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
+from homeassistant.const import EVENT_HOMEASSISTANT_STARTED, STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
@@ -42,6 +42,7 @@ from .const import (
     CONF_HYGIENE_SCAN_YAML_DASHBOARDS,
     DEFAULT_HYGIENE_SCAN_YAML_DASHBOARDS,
     DOMAIN,
+    FAILING_ENTRY_STATES,
     PROBE_ADDON_NAME,
     SEVERITY_CRITICAL,
     SEVERITY_HIGH,
@@ -53,6 +54,7 @@ from .const import (
     STATUS_RESOLVED,
 )
 from .containers import cached_addons_info
+from .entity_reliability import NORMAL_UNKNOWN_DOMAINS
 from .store import HaSocData
 
 _LOGGER = logging.getLogger(__name__)
@@ -96,12 +98,6 @@ ISSUE_CATEGORIES = (
 COLLECTION_UNAVAILABLE_RATIO_THRESHOLD = 0.2
 
 ERROR_COUNT_ISSUE_THRESHOLD = 5
-
-_FAILING_STATES = (
-    ConfigEntryState.SETUP_ERROR,
-    ConfigEntryState.MIGRATION_ERROR,
-    ConfigEntryState.FAILED_UNLOAD,
-)
 
 # Only the official add-on's slug is known; other SSH add-ons match by name/slug substring.
 _KNOWN_SSH_ADDON_SLUGS = {"core_ssh"}
@@ -252,10 +248,11 @@ class IntegrationHealth:
         self.inventory: Any = None
 
         self._logger_prefixes: list[tuple[str, str]] = []
-        self._entities_by_entry: dict[str, list[str]] = {}
         self._error_buckets: dict[str, dict[int, int]] = {}
         self._retry_buckets: dict[str, dict[int, int]] = {}
         self._unavail_samples: dict[str, list[tuple[float, float]]] = {}
+        # Ratios from before a restart, used until the first sampling pass has run.
+        self._restored_ratios: dict[str, float] = {}
         self._started_at: datetime | None = None
         # True once a full misconfiguration sweep has run, so a finding that is absent means clean.
         self.misconfig_sweep_ran = False
@@ -292,6 +289,9 @@ class IntegrationHealth:
         # case: removing it unloads HA SOC before core announces the removal.
         for stale_id in set(records) - set(current):
             records.pop(stale_id, None)
+        self._restored_ratios = {
+            entry_id: record.get("unavailable_ratio", 0.0) for entry_id, record in records.items()
+        }
         for entry_id, entry in current.items():
             records[entry_id] = self._build_health_record(entry)
         self._store.async_schedule_save()
@@ -425,7 +425,7 @@ class IntegrationHealth:
     def _issue_category(record: dict, reauth_entry_ids: set[str], debug_domains: set[str]) -> str:
         if record["entry_id"] in reauth_entry_ids:
             return ISSUE_CATEGORY_CREDENTIAL
-        if record["state"] in (s.value for s in _FAILING_STATES):
+        if record["state"] in FAILING_ENTRY_STATES:
             return ISSUE_CATEGORY_FAILING
         if record["state"] == ConfigEntryState.SETUP_RETRY.value:
             return ISSUE_CATEGORY_COMMUNICATION
@@ -459,15 +459,6 @@ class IntegrationHealth:
         # Longest prefix first so a specific manifest-declared logger name wins.
         prefixes.sort(key=lambda item: len(item[0]), reverse=True)
         self._logger_prefixes = prefixes
-
-        registry = er.async_get(self.hass)
-        self._entities_by_entry = {
-            entry.entry_id: [
-                entity.entity_id
-                for entity in er.async_entries_for_config_entry(registry, entry.entry_id)
-            ]
-            for entry in self.hass.config_entries.async_entries()
-        }
 
     def _domain_for_logger(self, logger_name: str) -> str | None:
         for prefix, domain in self._logger_prefixes:
@@ -520,29 +511,30 @@ class IntegrationHealth:
         now_epoch = dt.utcnow().timestamp()
         cutoff = now_epoch - UNAVAILABLE_SAMPLE_WINDOW.total_seconds()
 
-        for entry_id, entity_ids in self._entities_by_entry.items():
-            if not entity_ids:
-                continue
+        registry = er.async_get(self.hass)
+        for entry in self.hass.config_entries.async_entries():
             unavailable = 0
             total = 0
-            for entity_id in entity_ids:
-                state = self.hass.states.get(entity_id)
+            for entity in er.async_entries_for_config_entry(registry, entry.entry_id):
+                state = self.hass.states.get(entity.entity_id)
                 if state is None:
                     continue
+                if state.state == STATE_UNKNOWN and state.domain in NORMAL_UNKNOWN_DOMAINS:
+                    continue
                 total += 1
-                if state.state in ("unavailable", "unknown"):
+                if state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
                     unavailable += 1
-            if total == 0:
-                continue
 
-            samples = self._unavail_samples.setdefault(entry_id, [])
-            samples.append((now_epoch, unavailable / total))
-            self._unavail_samples[entry_id] = [s for s in samples if s[0] >= cutoff]
+            samples = [s for s in self._unavail_samples.get(entry.entry_id, []) if s[0] >= cutoff]
+            if total:
+                samples.append((now_epoch, unavailable / total))
+            self._unavail_samples[entry.entry_id] = samples
+        self._restored_ratios = {}
 
     def _mean_unavailable_ratio(self, entry_id: str) -> float:
         samples = self._unavail_samples.get(entry_id)
         if not samples:
-            return 0.0
+            return self._restored_ratios.get(entry_id, 0.0)
         return sum(ratio for _, ratio in samples) / len(samples)
 
     def _async_roll_all_records(self) -> None:

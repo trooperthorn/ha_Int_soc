@@ -16,6 +16,7 @@ import homeassistant.util.dt as dt_util
 from homeassistant.core import HomeAssistant
 
 from .const import (
+    FAILING_ENTRY_STATES,
     OPEN_FINDING_STATUSES,
     SEVERITY_CRITICAL,
     SEVERITY_HIGH,
@@ -131,7 +132,7 @@ MISCONFIG_SEVERITY_POINTS = {
 MISCONFIG_INCLUDED_STATUSES = ("new", "confirmed")
 P_MISCONFIG_CAP = 100
 
-INTEGRATION_SETUP_ERROR_POINTS = 20
+INTEGRATION_FAILING_POINTS = 20
 INTEGRATION_HIGH_ERROR_COUNT_THRESHOLD = 10
 INTEGRATION_HIGH_ERROR_POINTS = 8
 INTEGRATION_UNAVAILABLE_RATIO_WEIGHT = 50
@@ -652,7 +653,7 @@ class RiskEngine:
 
     def _compute_p_integration(self) -> int:
         entries = list(self.store.data.get("integration_health", {}).values())
-        setup_error_count = sum(1 for e in entries if e.get("state") == "setup_error")
+        failing_count = sum(1 for e in entries if e.get("state") in FAILING_ENTRY_STATES)
         high_error_count = sum(
             1 for e in entries if e.get("error_count_24h", 0) >= INTEGRATION_HIGH_ERROR_COUNT_THRESHOLD
         )
@@ -660,7 +661,7 @@ class RiskEngine:
             sum(e.get("unavailable_ratio", 0.0) for e in entries) / len(entries) if entries else 0.0
         )
         raw = (
-            INTEGRATION_SETUP_ERROR_POINTS * setup_error_count
+            INTEGRATION_FAILING_POINTS * failing_count
             + INTEGRATION_HIGH_ERROR_POINTS * high_error_count
             + INTEGRATION_UNAVAILABLE_RATIO_WEIGHT * mean_unavailable_ratio
         )
