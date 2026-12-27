@@ -143,7 +143,8 @@ URL a parser actually needs stays visible.
   availability tracking, plus concrete hardening checks (cleartext HTTP,
   `trusted_networks` permissiveness, reverse-proxy trust breadth,
   disabled IP-ban, cleartext device admin URLs, cloud-egress inventory,
-  config-directory-mapping add-ons, backup protection), mirrored into
+  config-directory-mapping add-ons, backup protection, age, off-host
+  copy and app coverage), mirrored into
   HA's own Repairs UI. The sweep waits out startup so half-loaded state
   is never misread as misconfiguration, findings you confirmed survive a
   pass that could not see their evidence, and a check that could not
@@ -540,6 +541,7 @@ custom_components/ha_soc/
 ├── unifi_containment.py  - client containment: plan, apply, release, list
 ├── terminal.py  - the Terminal app's pairing service and the per-session proxy to
 │                           its terminal server (Terminal workspace)
+├── backup_checks.py   - Automatic backup rules: overdue limit, off-host copy, app coverage
 ├── config_hygiene.py  - Spook-inspired broken-reference sweep (service/device/area/
 │                           floor/label/alert/notify-group/person/group/proximity/registry)
 ├── security_health.py  - lock/siren/valve entities + curated integration health (Dashboard)
