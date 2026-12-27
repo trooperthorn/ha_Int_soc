@@ -36,6 +36,7 @@ import homeassistant.util.dt as dt
 from yarl import URL
 
 from .audit import BAN_LOGGER_NAME
+from .backup_checks import backup_age, is_local_only, select_fields, uncovered_apps
 from .config_hygiene import HYGIENE_COULD_NOT_EVALUATE, HygieneResult
 from .const import (
     CONF_HYGIENE_SCAN_YAML_DASHBOARDS,
@@ -261,6 +262,8 @@ class IntegrationHealth:
         # Why the backup store could not be judged on the last run of the backup check, or None
         # when it was read (or is absent). The Observe push reports the source as unavailable.
         self.backup_unreadable: str | None = None
+        # What control CP-9 reads; None until a pass could evaluate the backup settings.
+        self.backup_status: dict[str, Any] | None = None
         # In-memory only; resets on every reload for a fresh grace window, like _started_at.
         self._probe_unreported_since: datetime | None = None
         # The sweep that setup started in the background; a caller during it waits for its result.
@@ -593,7 +596,7 @@ class IntegrationHealth:
             )
 
     def _async_finalize_check(
-        self, check: str, items: list[tuple[dict, str, dict[str, str]]]
+        self, check: str, items: list[tuple[dict, str, dict[str, str]]], *, mirror: bool = True
     ) -> list[dict]:
         active_ids: set[str] = set()
         findings: list[dict] = []
@@ -605,7 +608,11 @@ class IntegrationHealth:
             if stored.get("status") == STATUS_DISMISSED:
                 # A dismissed finding keeps its row in the table but loses its Repairs issue.
                 ir.async_delete_issue(self.hass, DOMAIN, finding["id"])
-            elif finding["severity"] == SEVERITY_INFO or finding.get("acknowledged_by_design"):
+            elif (
+                not mirror
+                or finding["severity"] == SEVERITY_INFO
+                or finding.get("acknowledged_by_design")
+            ):
                 # INFO and acknowledged-by-design rows never page through Repairs; the delete also clears a stale issue.
                 ir.async_delete_issue(self.hass, DOMAIN, finding["id"])
             else:
@@ -670,6 +677,7 @@ class IntegrationHealth:
             self._check_storage_file_modes,
             self._check_config_mapping_addons,
             self._check_backup_protection,
+            self._check_backup_freshness,
             self._check_samba_config_share,
             self._check_broken_entity_references,
             self._check_unknown_service_references,
@@ -1711,10 +1719,9 @@ class IntegrationHealth:
             }))
         return self._async_finalize_check("config_mapping_addon", items)
 
-    async def _check_backup_protection(self) -> list[dict]:
-        """check="backup_unprotected" - MEDIUM. Reads .storage/backup executor-side:
-        password null-ness only, and the per-agent protected booleans."""
-        # ha-soc-allow: storage_file_access reads password null-ness and protected booleans only (SEC-7)
+    async def _async_read_backup_store(self) -> dict[str, Any] | None:
+        """The fields the backup checks use, {"absent": True} without a store, None when unreadable."""
+        # ha-soc-allow: storage_file_access password null-ness, protection, schedule, dates, selection only (SEC-7)
         path = self.hass.config.path(".storage", "backup")
 
         def _read() -> dict[str, Any] | None:
@@ -1725,24 +1732,18 @@ class IntegrationHealth:
                 return {"absent": True}
             except (OSError, ValueError):
                 return None
-            config = ((raw.get("data") or {}).get("config")) or {}
-            create = config.get("create_backup") or {}
-            agents = config.get("agents") or {}
-            return {
-                "absent": False,
-                "password_set": create.get("password") is not None,
-                "agent_ids": sorted(agents),
-                "unprotected_agents": sorted(
-                    agent_id
-                    for agent_id, agent in agents.items()
-                    if isinstance(agent, dict) and agent.get("protected") is False
-                ),
-            }
+            return {"absent": False, **select_fields(raw)}
 
-        self.backup_unreadable = BACKUP_STORE_UNREADABLE
         info = await self.hass.async_add_executor_job(_read)
         if info is None:
-            _LOGGER.debug("Skipping backup_unprotected check: could not read %s", path)
+            _LOGGER.debug("Skipping a backup check: could not read %s", path)
+        return info
+
+    async def _check_backup_protection(self) -> list[dict]:
+        """check="backup_unprotected" - MEDIUM."""
+        self.backup_unreadable = BACKUP_STORE_UNREADABLE
+        info = await self._async_read_backup_store()
+        if info is None:
             return []
         self.backup_unreadable = None
         if info["absent"]:
@@ -1784,6 +1785,101 @@ class IntegrationHealth:
                 "title": finding["title"], "summary": finding["summary"],
             })],
         )
+
+    async def _check_backup_freshness(self) -> list[dict]:
+        """checks backup_no_schedule, backup_stale, backup_local_only and backup_app_uncovered."""
+        self.backup_status = None
+        info = await self._async_read_backup_store()
+        if info is None:
+            return []
+        if info["absent"]:
+            info = {**select_fields({}), "schedule": {"recurrence": "never"}}
+        try:
+            age = backup_age(info, dt.utcnow())
+        except ValueError as err:
+            _LOGGER.debug("Skipping the backup age checks: %s", err)
+            return []
+
+        scheduled = age["scheduled"]
+        completed = dt.parse_datetime(age["last_completed"]) if age["last_completed"] else None
+        last = (
+            f"The last automatic backup completed on {dt.as_local(completed).date().isoformat()}."
+            if completed is not None
+            else "No automatic backup has ever completed."
+        )
+
+        def _finalize(
+            check: str, active: bool, severity: str, title: str, summary: str, detail: dict, *, mirror: bool = True
+        ) -> list[dict]:
+            if not active:
+                return self._async_finalize_check(check, [])
+            finding = _new_finding(
+                f"misconfig:{check}", check, severity, title=title, summary=summary, detail=detail
+            )
+            return self._async_finalize_check(
+                check,
+                [(finding, GENERIC_ISSUE_TRANSLATION_KEY, {"title": title, "summary": summary})],
+                mirror=mirror,
+            )
+
+        findings = _finalize(
+            "backup_no_schedule", not scheduled, SEVERITY_LOW,
+            "No automatic backup is scheduled",
+            f"{last} Set a schedule under Settings > System > Backups. If this "
+            "system is backed up another way, dismiss this finding.",
+            {"last_completed": age["last_completed"]},
+        )
+        # Core's own Repairs issue already reports a failed backup, so the finding stays in the panel only.
+        core_issue = ir.async_get(self.hass).async_get_issue("backup", "automatic_backup_failed")
+        findings += _finalize(
+            "backup_stale", age["overdue"], SEVERITY_MEDIUM,
+            "The automatic backup is overdue",
+            f"{last} With the current schedule it is overdue after "
+            f"{age['limit_days']} days. A backup counts as completed only when it "
+            "reached every selected location, so a copy may exist in some of them. "
+            "Check Settings > System > Backups.",
+            {"last_completed": age["last_completed"], "limit_days": age["limit_days"]},
+            mirror=core_issue is None or not core_issue.active,
+        )
+        local_only = scheduled and is_local_only(info)
+        findings += _finalize(
+            "backup_local_only", local_only, SEVERITY_LOW,
+            "Automatic backups are kept only on this system",
+            "The only selected location is this system's own storage, so a failed "
+            "disk takes the backups with it. Add a network or cloud location under "
+            "Settings > System > Backups.",
+            {"locations": info["target_agent_ids"]},
+        )
+
+        uncovered = self._uncovered_backup_apps(info) if scheduled else []
+        if uncovered is not None:
+            findings += _finalize(
+                "backup_app_uncovered", bool(uncovered), SEVERITY_LOW,
+                "Running apps are not in the automatic backup",
+                "The automatic backup leaves out these running apps, so their data "
+                "and settings would be lost with this system: "
+                + ", ".join(uncovered[:DETAIL_ITEMS_CAP])
+                + ". Select them under Settings > System > Backups, or dismiss this "
+                "finding if they hold nothing worth keeping.",
+                _capped_detail("apps", uncovered),
+            )
+
+        self.backup_status = {
+            **age,
+            "protected": info["password_set"] and not info["unprotected_agents"],
+            "local_only": local_only,
+            "uncovered_apps": len(uncovered) if uncovered is not None else None,
+        }
+        return findings
+
+    def _uncovered_backup_apps(self, info: dict[str, Any]) -> list[str] | None:
+        """Running apps outside the automatic backup, or None while the Supervisor's app list is not ready."""
+        from homeassistant.helpers.hassio import is_hassio
+
+        if not is_hassio(self.hass):
+            return []
+        apps = cached_addons_info(self.hass)
+        return uncovered_apps(info, apps) if apps is not None else None
 
     async def _check_samba_config_share(self) -> list[dict]:
         """check="samba_unauthenticated" - HIGH. Only option KEY presence and value

@@ -40,6 +40,20 @@ def _user(**fields) -> dict:
     return base
 
 
+def _backup(**fields) -> dict:
+    base = {
+        "scheduled": True,
+        "last_completed": _ago(1),
+        "limit_days": 3,
+        "overdue": False,
+        "protected": True,
+        "local_only": False,
+        "uncovered_apps": 0,
+    }
+    base.update(fields)
+    return base
+
+
 def _inputs(**overrides) -> dict:
     inputs = {
         "now": NOW,
@@ -47,6 +61,7 @@ def _inputs(**overrides) -> dict:
         "audit_chain": {"ok": True, "records_checked": 10, "verified_from_seq": 1, "reason": None},
         "settings": {"syslog_transport": "tls", "syslog_tls_verify": True},
         "ledger": {"available": True, "baseline": True, "drift_total": 0},
+        "backup": _backup(),
         "vuln_findings": {},
         "misconfig_findings": {},
         "scanner_findings": {},
@@ -195,6 +210,24 @@ def test_matrix_doc_embeds_the_current_catalog() -> None:
         "docs/NIST-SOC2-CONTROL-MATRIX.md is out of step with grc_controls.CONTROLS; "
         "replace the block between the grc-catalog markers with grc_controls.render_markdown()"
     )
+
+
+@pytest.mark.parametrize(
+    ("backup", "result"),
+    [
+        (_backup(), grc.RESULT_PASS),
+        (_backup(uncovered_apps=None), grc.RESULT_PASS),
+        (_backup(scheduled=False, last_completed=None, limit_days=None), grc.RESULT_FAIL),
+        (_backup(overdue=True, uncovered_apps=2), grc.RESULT_FAIL),
+        (_backup(last_completed=None), grc.RESULT_PARTIAL),
+        (_backup(protected=False), grc.RESULT_PARTIAL),
+        (_backup(local_only=True), grc.RESULT_PARTIAL),
+        (_backup(uncovered_apps=2), grc.RESULT_PARTIAL),
+        (None, grc.RESULT_NOT_ASSESSED),
+    ],
+)
+def test_system_backup(backup: dict | None, result: str) -> None:
+    assert grc.check_system_backup(_inputs(backup=backup))["result"] == result
 
 
 def _runtime(access_level: str = "owner_only") -> MagicMock:
