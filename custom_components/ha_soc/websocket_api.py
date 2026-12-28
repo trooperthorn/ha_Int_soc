@@ -1729,7 +1729,9 @@ async def ws_dashboard_summary(hass: HomeAssistant, connection, msg: dict) -> No
     mfa_states = [mfa_state(runtime.store, user) for user in active_users]
 
     from .entity_reliability import entity_state_counts
+    from .outages import outage_report
 
+    outages = outage_report(hass, runtime.outages)
     connection.send_result(
         msg["id"],
         {
@@ -1740,6 +1742,11 @@ async def ws_dashboard_summary(hass: HomeAssistant, connection, msg: dict) -> No
             "total_users_count": len(risk_results),
             "critical_high_vuln_count": len(high_crit_vulns),
             "entity_state_counts": entity_state_counts(hass),
+            "outage_counts": {
+                "outages": len(outages["outages"]),
+                "settling": outages["settling"],
+                "startup_settled": runtime.health.startup_settled,
+            },
             "risk_band_counts": {
                 band: len([r for r in risk_results.values() if r.get("band") == band])
                 for band in ("low", "moderate", "high", "critical")
@@ -1796,9 +1803,17 @@ async def ws_dashboard_integrations(hass: HomeAssistant, connection, msg: dict) 
 @websocket_api.websocket_command({vol.Required("type"): "ha_soc/entity_reliability/list"})
 @websocket_api.async_response
 async def ws_entity_reliability_list(hass: HomeAssistant, connection, msg: dict) -> None:
-    from .entity_reliability import list_unreliable_entities
+    from .outages import devices_without_entities, outage_report
 
-    connection.send_result(msg["id"], list_unreliable_entities(hass))
+    runtime = _runtime(hass)
+    connection.send_result(
+        msg["id"],
+        {
+            **outage_report(hass, runtime.outages),
+            "devices_without_entities": devices_without_entities(hass),
+            "startup_settled": runtime.health.startup_settled,
+        },
+    )
 
 
 @require_soc_access

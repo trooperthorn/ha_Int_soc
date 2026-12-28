@@ -75,6 +75,7 @@ Supervisor calls and flash writes at idle (the figures are from `tests/test_perf
 | Integration Security Scanner | Only custom integrations; a file is re-parsed only when its modification time or size changes | Every integration, built-in ones included, fully parsed on every sweep |
 | Audit query (Audit tab, detection rules) | Reads the newest records first and stops at the limit; no flush, no retention pass | Read the whole 7 day window and sorted it, 312 MB of memory over 140,000 records |
 | Syslog receiver ring (`.storage/ha_soc.syslog_ring`) | At most every 5 minutes, and on stop | Inside the main Store, about 660 KB per save of it |
+| Outage times (`.storage/ha_soc.outages`) | At most every 5 minutes and on stop, and only when the set of outages changed | Not kept |
 
 TLS verification. `unifi_network_verify_ssl`, `unifi_protect_verify_ssl`, `pihole_verify_ssl` and `technitium_verify_ssl` default to True. When the store loads, a connection that has a host and no saved flag keeps the unverified behaviour it had (the flag is set to False in memory and is written by the next save), and a saved flag is never changed. While any connection with a host has verification off, one Repairs issue, "Certificate checking is off for a device connection", names those connections. Turn on "Verify TLS certificate" for each in Settings to clear it, or ignore the issue to accept the risk for a device with a self-signed certificate. A connection that fails with a certificate error after the upgrade has a new install's default: turn the toggle off for it, or give the device a certificate the system trusts.
 
@@ -169,7 +170,10 @@ The directory is 0o700 and every file (day files, `chain_head.json`, its `.tmp`)
 | `COLLECTION_UNAVAILABLE_RATIO_THRESHOLD` | 0.2 | A loaded, non-retrying integration with more than this fraction of entities unavailable or without a value is flagged "collection". Buttons, scenes, events and similar entities that were never used do not count. |
 | `ERROR_COUNT_ISSUE_THRESHOLD` | 5 | A loaded integration logging more than this many WARNING+ records in 24 h is flagged "errors". |
 | `PROBE_NOT_REPORTING_GRACE` | 30 minutes | How long the Probe can be installed and running without reporting before a Repairs issue; generous because the add-on retries every 30 s to 5 min on a rejected report. |
-| `STARTUP_GRACE` | constant | Sweeps do not evaluate until Home Assistant finished starting plus this. |
+| `STARTUP_GRACE` | constant | Sweeps do not evaluate until Home Assistant finished starting plus this. The Entity reliability card and page say that the list is not complete until then. |
+| `OUTAGE_GRACE` / `BATTERY_OUTAGE_GRACE` | 5 / 60 minutes | How long an entity is unavailable before it counts as an outage. Until then it is listed under Settling. The longer one applies when the device has a battery entity. |
+| `NETWORK_MIN_DEVICES` | 3 | An integration with at least this many devices out, and at least half of its devices, gets one "Bridge or network" line instead of one line per device. |
+| `INTEGRATION_RETRY_GRACE` | 1 hour | An integration whose setup has been retrying for this long costs the same posture points as a failed one. |
 
 Repairs mirroring maps severity strings explicitly and anything unknown down to WARNING, because bad data must not page anyone as CRITICAL (work plan item 4.4, D-11). INFO findings are never mirrored; inventory checks (`cloud_egress_inventory`, `ssh_addon_inventory`) are upsert-only.
 

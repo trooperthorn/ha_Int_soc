@@ -124,7 +124,7 @@ Other `StoreData` fields:
 - `posture_terms`: risk.py stamps terms as their sources become observable; until every term is present the posture result carries `provisional=True`. `async_mark_posture_term_computed` keeps only the first stamp ("computed once ever"): a term that has produced a value stays counted even if its source table later empties, because provisional means "never yet computed", not "currently empty" (work item 3.4, D-10).
 - `detections_meta`: runtime facts that must survive a restart, today `{"last_pass_completed_at": ISO}`, written by detections.py and read by risk.py as the `p_detection` evidence.
 - `vulns_meta`: `{"last_scan_completed_at": ISO}`, written by vulns.py after every completed scan, manual or periodic, and read by `scan_due`. Empty in a store from a release that did not have it and on a new install, which makes a scan due.
-- `integration_health`: rows `{state, error_count_24h, unavailable_ratio, retry_transitions_24h, domain, title}`, written by health.py and read by risk.py.
+- `integration_health`: rows `{state, retrying_since, error_count_24h, unavailable_ratio, retry_transitions_24h, domain, title}`, written by health.py and read by risk.py. `retrying_since` is the time the entry's setup began to retry, or null. An attempt in progress and an entry not yet set up after a restart keep it; loading, a permanent failure and disabling the entry clear it. Rows from an earlier release have no such key and start counting at the next retry.
 - `mfa_grace_started`: cleared the moment a user becomes compliant again, so a future lapse restarts the clock.
 - `mfa_overrides`: `user_id -> "exempt" | "required"`. Kept when it stops applying, and cleared with the user.
 - `mfa_touch_keys`: `public_id -> {user_id, label, added_at, last_used_at}`. Keyed by public ID so one key cannot belong to two accounts.
@@ -299,6 +299,35 @@ Finding lifecycle: a finding set to dismissed or confirmed is never flipped back
 The full sweep runs only after Home Assistant finished starting plus `STARTUP_GRACE`, because components register late and an early sweep would emit a burst of false "broken reference" findings; a reload backdates `_started_at` since there is no startup flurry. `_probe_unreported_since` is in-memory and resets on reload. The merged YAML configuration is loaded at most once per sweep (`_async_sweep_yaml`, `_sweep_yaml_state`: `stale`, `loaded`, `failed`), so the three YAML-backed checks share one load and one WARNING on failure, after which they report could_not_evaluate (work plan item 4.7). `async_run_config_check` (`ha_config_invalid`) runs on its own slower interval: core creates no persistent Repairs issue for invalid YAML, `async_check_ha_config_file()` is purely on-demand, and a full validation is real CPU and I/O work unlike the registry-reading checks.
 
 `async_integration_overview` is computed fresh on every call because the "credential" signal (a pending reauth flow) is transient flow state. Each entry gets at most one category, in priority order: credential, failing (`setup_error`, `migration_error`, `failed_unload`), communication (`setup_retry`), collection (loaded but more than `COLLECTION_UNAVAILABLE_RATIO_THRESHOLD` of its entities unavailable or without a value), errors (more than `ERROR_COUNT_ISSUE_THRESHOLD` WARNING+ records in 24 h), debug_logging (a domain logger at DEBUG, worth knowing since verbose logs carry sensitive data and are easy to forget), disabled. Credential comes first because a broken credential is usually the root cause of what looks like a communication problem.
+
+### Outages
+
+outages.py answers two questions about unavailable entities: since when, and what is the likely cause.
+
+`OutageTracker` exists because Home Assistant resets `last_changed` on every state when it starts, so a panel that reads only the state machine dates every outage from the last boot. The tracker keeps `{since, exact}` per entity in `.storage/ha_soc.outages`. The key is the entity registry ID, so a rename does not lose the outage; an entity without a registry entry is keyed by its entity ID. The file holds no names and no states.
+
+- A real reading ends an outage. `unknown` is not a reading, except in the domains that rest at `unknown` (`NORMAL_UNKNOWN_DOMAINS`). An integration that writes `unknown` while it starts and then `unavailable` therefore continues the stored outage. A sensor that restores its last value at startup does count as a reading, because its state does not say that the value is old.
+- `exact` is true only when HA SOC saw the change from a reading to `unavailable`. An outage that was already running when first seen is shown as "since at least".
+- One state-change listener feeds the tracker. Its filter drops ordinary changes, from one reading to the next, before anything is scheduled.
+- Every five minutes the tracker forgets entities that no longer have a state (removed or disabled) and writes the file if the outages differ from the last write. A drop that is over by then costs no write. The forgetting waits until Home Assistant is running, because during startup an entity has no state until its platform, or core, writes one.
+- The tracker stops listening on the stop event, before its last write, so entities that go away with the shutdown are not recorded.
+
+`outage_report` adds the times to `list_unreliable_entities` and groups the unavailable entities. An entity inside its grace period (`OUTAGE_GRACE`, or `BATTERY_OUTAGE_GRACE` when its device has a battery entity, enabled or not) is listed as settling and belongs to no line. Every other one belongs to exactly one line, the first of these that applies:
+
+| Kind | Applies when | Line per |
+| --- | --- | --- |
+| `integration` | The entity's config entry is not loaded | Config entry |
+| `leftover` | The state is restored although the entry is loaded, so the integration does not provide the entity now | Config entry |
+| `entity` | It has no device | Entity |
+| `partial_device` | Another entity of the same config entry has a reading from the device | Device |
+| `integration` | The config entry that owns the device is not loaded | Config entry |
+| `network` | At least `NETWORK_MIN_DEVICES` devices, and at least half of the devices the entry provides now, are out | Config entry |
+| `entity` | The integration that owns the device still reads it | Entity |
+| `device` | Anything else | Device |
+
+The grouping is an inference from what fails together, not proof of a cause, and the panel says "likely cause". What uses the affected entities is looked up on request through `ha_soc/entity_remap/disable_precheck`, because that reads every dashboard and stored configuration.
+
+`devices_without_entities` lists devices of loaded integrations that have no entity at all, for information. Service devices, hubs, parents of child devices and disabled devices are left out. A device whose entities are all disabled is left out too, because that was somebody's choice.
 
 `_async_hygiene_finding` is the shared plumbing for every config_hygiene-backed check: one aggregated finding when items exist, none when empty (so the condition clears through the normal resolve path), and nothing touched on could_not_evaluate. Item lists are capped with an honest `total_count`.
 
@@ -804,6 +833,7 @@ Section maps recorded from deleted divider comments:
 | test_health_sprint4.py | 4.1 startup grace; 4.1 confirmed findings survive an empty pass; 4.1 could_not_evaluate leaves findings untouched; 4.2 proxy trust; 4.2 trusted_users mapping to an admin or the owner; 4.4 lifecycle status, dismissed Repairs cleanup, detail caps; 4.7 one YAML load per sweep |
 | test_integration_security.py | Overview shape and github "not collected" without a token; this repo's own integration as a custom row; core row consistency; refresh with no token is a no-op; refresh with a token populates the cache; the two WebSocket handlers; the disk scan must never run on the event loop; sprint 4 hardening (4.10) |
 | test_layout.py | Store-level; WS commands |
+| test_outages.py | The start of an outage across a restart, a rename and `unknown`; writes only on change; grace periods; every kind of line and the network threshold; devices without an entity; a setup that keeps retrying; the WebSocket payloads |
 | test_pihole.py | Pure helpers; async_pihole_overview |
 | test_perf_cpu.py | OPT-4, OPT-5, OPT-6: setup time and the longest event loop stall on the 70-entry fixture (`tests/perf_env.py`); the sweep runs in the background and is shared and cancelled; scanner second run parses nothing, skips built-in integrations and never stalls the loop; a 140,000-record audit query returns 200 rows under 30 MB with no flush |
 | test_probe.py | Fixtures; legitimate add-on calls (Supervisor context plus secret); rejections (wrong or missing context, missing secret) |
