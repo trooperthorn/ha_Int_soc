@@ -99,6 +99,8 @@ export interface DashboardSummary {
   detection_severity_counts: Record<string, number>;
   // unknown leaves out normal_unknown, the domains that rest at unknown (entity_reliability.py).
   entity_state_counts: { unavailable: number; unknown: number; normal_unknown: number; total: number };
+  // Lines of outages.py's outage_report(), not entities; incomplete until startup_settled.
+  outage_counts: { outages: number; settling: number; startup_settled: boolean };
 }
 
 // Mirrors entity_reliability.py's list_unreliable_entities().
@@ -121,11 +123,45 @@ export interface EntityReliabilityRow {
   device_id: string | null;
   device_name: string | null;
   cause: EntityReliabilityCause;
+  // Null on unknown rows. since_exact is false when the outage was already running when first seen.
+  since: string | null;
+  since_exact: boolean | null;
+  settling: boolean;
+  outage: string | null;
+}
+
+export type OutageKind = "integration" | "network" | "device" | "partial_device" | "leftover" | "entity";
+
+// Mirrors outages.py's outage_report().
+export interface OutageLine {
+  key: string;
+  kind: OutageKind;
+  title: string;
+  platform: string | null;
+  config_entry_id: string | null;
+  config_entry_state: string | null;
+  since: string;
+  since_exact: boolean;
+  latest: string;
+  entity_count: number;
+  devices_out: number | null;
+  devices_total: number | null;
+}
+
+export interface DeviceWithoutEntities {
+  device_id: string;
+  name: string;
+  config_entry_title: string;
+  platform: string;
 }
 
 export interface EntityReliabilityReport {
   entities: EntityReliabilityRow[];
   counts: Record<EntityReliabilityCause, number>;
+  outages: OutageLine[];
+  settling: number;
+  devices_without_entities: DeviceWithoutEntities[];
+  startup_settled: boolean;
 }
 
 // Mirrors vulns.py's DEVICE_STATUS_*: live availability, a separate axis from severity.

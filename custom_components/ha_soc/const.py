@@ -369,6 +369,10 @@ FAILING_ENTRY_STATES = frozenset(
         ConfigEntryState.FAILED_UNLOAD.value,
     }
 )
+# A retrying entry is briefly in progress during each attempt.
+RETRYING_ENTRY_STATES = frozenset(
+    {ConfigEntryState.SETUP_RETRY.value, ConfigEntryState.SETUP_IN_PROGRESS.value}
+)
 
 DETECTION_OPEN = "open"
 DETECTION_ACK = "ack"

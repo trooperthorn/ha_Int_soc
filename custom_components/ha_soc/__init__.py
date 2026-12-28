@@ -35,6 +35,7 @@ from .health import IntegrationHealth
 from .mfa_guard import MfaGuard
 from .mfa_policy import async_enforce_mfa_policy
 from .panel import async_register_panel, async_unregister_panel
+from .outages import OutageTracker
 from .permissions import PermissionsMatrix
 from .external_audit import (
     async_register_external_audit_service,
@@ -112,6 +113,7 @@ class HaSocRuntimeData:
     observe: ObservePusher
     unifi_history: UniFiHistory
     unifi_monitor: UniFiMonitor
+    outages: OutageTracker
     geoip: GeoCountryDatabase
     _stopped: bool = field(default=False, init=False, repr=False)
 
@@ -140,6 +142,7 @@ class HaSocRuntimeData:
         for label, stop in (
             ("syslog exporter", partial(self.syslog.async_stop, drain=True)),
             ("health", self.health.async_stop),
+            ("outage tracker", self.outages.async_stop),
             ("scanner", self.scanner.async_stop),
             ("resource watchdog", self.watchdog.async_stop),
             ("resource watchdog history", self.watchdog.async_flush_history),
@@ -257,6 +260,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: HaSocConfigEntry) -> boo
     entry.async_on_unload(
         async_dispatcher_connect(hass, SIGNAL_UNIFI_WAN, inventory.async_note_wan_address)
     )
+    outages = OutageTracker(hass)
+    await outages.async_load()
     unifi_history = UniFiHistory(hass)
     await unifi_history.async_load()
     unifi_monitor = UniFiMonitor(
@@ -297,6 +302,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HaSocConfigEntry) -> boo
         observe=observe,
         unifi_history=unifi_history,
         unifi_monitor=unifi_monitor,
+        outages=outages,
         geoip=GeoCountryDatabase(hass, store),
     )
 
@@ -311,6 +317,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: HaSocConfigEntry) -> boo
     # above never runs on a restart. Write the throttled history ring on the stop event
     # as well; it is a plain listener so removing it on unload is always safe.
     async def _async_flush_history_on_stop(_event: Event) -> None:
+        # First, so that entities going away with the shutdown are not recorded as outages.
+        await outages.async_stop()
         await entry.runtime_data.watchdog.async_flush_history()
         await inventory.async_flush()
         await unifi_history.async_flush()
@@ -328,6 +336,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HaSocConfigEntry) -> boo
     await audit.async_start()
     syslog.async_start(entry)
     await health.async_start()
+    outages.async_start()
     scanner.async_start(hass)
     # Load the persisted ring (and snapshot it to .prev) before the watchdog
     # can write a sample of its own for this boot.

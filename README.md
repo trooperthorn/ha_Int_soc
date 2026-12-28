@@ -527,6 +527,8 @@ custom_components/ha_soc/
 ├── yubico_otp.py  - YubiCloud client for YubiKey touch codes
 ├── probe.py  - optional HA SOC Probe add-on detection + result ingestion
 ├── peripherals.py  - USB/serial device visibility (Local Peripherals tab)
+├── outages.py  - outage start times across restarts, one line per likely cause
+│                           (Entity Reliability tab)
 ├── entity_remap.py  - find/fix broken entity_id references (Entity ReMap tab)
 ├── integration_refs.py  - read-only walkers for references in other integrations'
 │                           config entries and storage (Alarmo) used by Entity ReMap

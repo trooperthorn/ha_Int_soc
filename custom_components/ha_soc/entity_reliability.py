@@ -85,6 +85,20 @@ def _shows_device_answers(state: State) -> bool:
 
 
 @callback
+def live_devices(hass: HomeAssistant) -> set[tuple[str, str | None]]:
+    """The (device, config entry) pairs where an entity has a reading from the device."""
+    entity_registry = er.async_get(hass)
+    live: set[tuple[str, str | None]] = set()
+    for state in hass.states.async_all():
+        if not _shows_device_answers(state):
+            continue
+        registry_entry = entity_registry.async_get(state.entity_id)
+        if registry_entry is not None and registry_entry.device_id:
+            live.add((registry_entry.device_id, registry_entry.config_entry_id))
+    return live
+
+
+@callback
 def list_unreliable_entities(hass: HomeAssistant) -> dict[str, Any]:
     """Every unavailable or unknown state with its integration, device and cause.
 
@@ -98,16 +112,9 @@ def list_unreliable_entities(hass: HomeAssistant) -> dict[str, Any]:
     """
     entity_registry = er.async_get(hass)
     device_registry = dr.async_get(hass)
-    states = hass.states.async_all()
-    live_devices: set[tuple[str, str | None]] = set()
-    for state in states:
-        if not _shows_device_answers(state):
-            continue
-        registry_entry = entity_registry.async_get(state.entity_id)
-        if registry_entry is not None and registry_entry.device_id:
-            live_devices.add((registry_entry.device_id, registry_entry.config_entry_id))
+    live = live_devices(hass)
     rows: list[dict[str, Any]] = []
-    for state in states:
+    for state in hass.states.async_all():
         if state.state not in (STATE_UNAVAILABLE, STATE_UNKNOWN):
             continue
         registry_entry = entity_registry.async_get(state.entity_id)
@@ -133,7 +140,7 @@ def list_unreliable_entities(hass: HomeAssistant) -> dict[str, Any]:
             cause = CAUSE_ORPHAN
         elif (
             device is not None
-            and (device.id, registry_entry.config_entry_id) in live_devices
+            and (device.id, registry_entry.config_entry_id) in live
         ):
             cause = CAUSE_DEVICE_REACHABLE
         else:

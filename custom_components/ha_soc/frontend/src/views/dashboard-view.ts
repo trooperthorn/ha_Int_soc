@@ -1213,7 +1213,7 @@ export class HaSocDashboardView extends HaSocCustomizableView {
     const d = this._deviceOverview;
     const integ = this._integrationOverview;
     const entityCounts = s.entity_state_counts ?? { unavailable: 0, unknown: 0, normal_unknown: 0, total: 0 };
-    const failedUnknownTotal = entityCounts.unavailable + entityCounts.unknown;
+    const outageCounts = s.outage_counts;
 
     const allFilteredDevices = this._sortedFilteredDevices();
     const shownDevices =
@@ -1257,17 +1257,23 @@ export class HaSocDashboardView extends HaSocCustomizableView {
           <div class="card-head">
             <div>
               <h3>Entity reliability</h3>
-              <div class="metric-context">Unavailable and unknown entity states</div>
+              <div class="metric-context">
+                ${outageCounts.startup_settled
+                  ? html`Outages, one per likely cause${outageCounts.settling
+                      ? html`; ${outageCounts.settling.toLocaleString()} more entities settling`
+                      : nothing}`
+                  : html`Home Assistant is still starting; this is not the full number yet`}
+              </div>
             </div>
-            <div class="metric-number">${failedUnknownTotal.toLocaleString()}</div>
+            <div class="metric-number">${outageCounts.outages.toLocaleString()}</div>
           </div>
           <div class="identity-grid" style="grid-template-columns:repeat(3,minmax(0,1fr));">
             <div class="identity-stat">
-              <div class="metric-label">Unavailable</div>
+              <div class="metric-label">Unavailable entities</div>
               <div class="value" style="color:var(--status-critical)">${entityCounts.unavailable.toLocaleString()}</div>
             </div>
             <div class="identity-stat">
-              <div class="metric-label">Unknown</div>
+              <div class="metric-label">Unknown entities</div>
               <div class="value" style="color:var(--status-warning)">${entityCounts.unknown.toLocaleString()}</div>
             </div>
             <div class="identity-stat" title="Buttons, scenes, events, notify and similar entities rest at unknown; not counted above">

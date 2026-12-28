@@ -18,6 +18,7 @@ from homeassistant.exceptions import Unauthorized
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 
 from custom_components.ha_soc.const import DOMAIN
+from custom_components.ha_soc.entity_reliability import list_unreliable_entities
 from custom_components.ha_soc.websocket_api import (
     ws_dashboard_summary,
     ws_entity_reliability_list,
@@ -146,12 +147,7 @@ async def test_list_classifies_each_counted_entity(hass: HomeAssistant) -> None:
     zone_volume = _registry_entity(hass, "number", "receiver_volume", loaded, device_id=receiver.id)
     hass.states.async_set(zone_volume, STATE_UNAVAILABLE)
 
-    connection = _ws_connection(is_owner=True)
-    ws_entity_reliability_list(
-        hass, connection, {"id": 1, "type": "ha_soc/entity_reliability/list"}
-    )
-    await hass.async_block_till_done(wait_background_tasks=True)
-    result = connection.send_result.call_args.args[1]
+    result = list_unreliable_entities(hass)
     rows = {row["entity_id"]: row for row in result["entities"]}
 
     assert "switch.fine" not in rows

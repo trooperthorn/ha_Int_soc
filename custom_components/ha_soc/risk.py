@@ -9,7 +9,7 @@ from __future__ import annotations
 import ipaddress
 import logging
 from collections import defaultdict
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 import homeassistant.util.dt as dt_util
@@ -17,6 +17,7 @@ from homeassistant.core import HomeAssistant
 
 from .const import (
     FAILING_ENTRY_STATES,
+    RETRYING_ENTRY_STATES,
     OPEN_FINDING_STATUSES,
     SEVERITY_CRITICAL,
     SEVERITY_HIGH,
@@ -133,6 +134,8 @@ MISCONFIG_INCLUDED_STATUSES = ("new", "confirmed")
 P_MISCONFIG_CAP = 100
 
 INTEGRATION_FAILING_POINTS = 20
+# A short retry is normal; one that has gone on this long is a failure.
+INTEGRATION_RETRY_GRACE = timedelta(hours=1)
 INTEGRATION_HIGH_ERROR_COUNT_THRESHOLD = 10
 INTEGRATION_HIGH_ERROR_POINTS = 8
 INTEGRATION_UNAVAILABLE_RATIO_WEIGHT = 50
@@ -651,9 +654,18 @@ class RiskEngine:
                 total += MISCONFIG_SEVERITY_POINTS.get(finding.get("severity"), 0)
         return min(total, P_MISCONFIG_CAP)
 
+    @staticmethod
+    def _entry_failing(entry: dict) -> bool:
+        if entry.get("state") in FAILING_ENTRY_STATES:
+            return True
+        if entry.get("state") not in RETRYING_ENTRY_STATES:
+            return False
+        since = dt_util.parse_datetime(entry.get("retrying_since") or "")
+        return since is not None and dt_util.utcnow() - since >= INTEGRATION_RETRY_GRACE
+
     def _compute_p_integration(self) -> int:
         entries = list(self.store.data.get("integration_health", {}).values())
-        failing_count = sum(1 for e in entries if e.get("state") in FAILING_ENTRY_STATES)
+        failing_count = sum(1 for e in entries if self._entry_failing(e))
         high_error_count = sum(
             1 for e in entries if e.get("error_count_24h", 0) >= INTEGRATION_HIGH_ERROR_COUNT_THRESHOLD
         )

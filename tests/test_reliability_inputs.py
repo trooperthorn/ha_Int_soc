@@ -48,10 +48,21 @@ async def health(
     hass: HomeAssistant, store: HaSocData, hub: MockConfigEntry
 ) -> AsyncGenerator[IntegrationHealth]:
     """Health started on a running instance, so the first tick samples."""
-    started = IntegrationHealth(hass, store)
-    await started.async_start()
+    started = await _start_health(hass, store)
     yield started
     await started.async_stop()
+
+
+async def _start_health(hass: HomeAssistant, store: HaSocData) -> IntegrationHealth:
+    """Start health and let its first sweep finish.
+
+    Stopping cancels the sweep. Cancelled while it looks up a made-up domain, it
+    leaves core's loader with a future nobody resolves, and the teardown hangs on it.
+    """
+    health = IntegrationHealth(hass, store)
+    await health.async_start()
+    await hass.async_block_till_done(wait_background_tasks=True)
+    return health
 
 
 def _entry(hass: HomeAssistant, domain: str) -> MockConfigEntry:
@@ -231,8 +242,7 @@ async def test_the_ratio_survives_a_restart_until_the_first_sample(
     dead = _entity(hass, "sensor.dead", hub, STATE_UNAVAILABLE)
     store.data["integration_health"] = {hub.entry_id: {"unavailable_ratio": 0.75}}
 
-    restarted = IntegrationHealth(hass, store)
-    await restarted.async_start()
+    restarted = await _start_health(hass, store)
     try:
         assert _ratio(store, hub) == 0.75
 
@@ -256,8 +266,7 @@ async def test_a_stored_ratio_does_not_outlive_the_first_pass_when_nothing_is_co
     _entity(hass, "button.restart", hub, STATE_UNKNOWN)
     store.data["integration_health"] = {hub.entry_id: {"unavailable_ratio": 1.0}}
 
-    restarted = IntegrationHealth(hass, store)
-    await restarted.async_start()
+    restarted = await _start_health(hass, store)
     try:
         await restarted._async_tick()
         assert _ratio(store, hub) == 0.0

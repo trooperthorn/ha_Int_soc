@@ -347,6 +347,11 @@ class IntegrationHealth:
         self._started_unsub = None
         self._started_at = dt.utcnow()
 
+    @property
+    def startup_settled(self) -> bool:
+        """Whether Home Assistant has started and STARTUP_GRACE has passed since."""
+        return self._started_at is not None and dt.utcnow() - self._started_at >= STARTUP_GRACE
+
     async def _on_entry_changed(
         self, change: ConfigEntryChange, entry: ConfigEntry
     ) -> None:
@@ -370,6 +375,23 @@ class IntegrationHealth:
         )
         self._store.async_schedule_save()
 
+    def _retrying_since(self, entry: ConfigEntry) -> str | None:
+        """When this entry's setup began to retry, or None if it is not retrying.
+
+        An attempt in progress and an entry not yet set up after a restart keep
+        the stored time; loading, a permanent failure and disabling clear it.
+        """
+        if entry.disabled_by is not None:
+            return None
+        since = (
+            self._store.data["integration_health"].get(entry.entry_id, {}).get("retrying_since")
+        )
+        if entry.state is ConfigEntryState.SETUP_RETRY:
+            return since or _iso_now()
+        if entry.state in (ConfigEntryState.SETUP_IN_PROGRESS, ConfigEntryState.NOT_LOADED):
+            return since
+        return None
+
     def _build_health_record(self, entry: ConfigEntry) -> dict:
         now_hour = _hour_bucket(dt.utcnow())
         return {
@@ -377,6 +399,7 @@ class IntegrationHealth:
             "domain": entry.domain,
             "title": entry.title,
             "state": entry.state.value,
+            "retrying_since": self._retrying_since(entry),
             "reason": entry.reason,
             "disabled_by": entry.disabled_by.value if entry.disabled_by else None,
             "error_count_24h": _prune_and_sum(
@@ -503,9 +526,7 @@ class IntegrationHealth:
         self._store.async_schedule_save()
 
     def _async_sample_unavailable_ratios(self) -> None:
-        if self._started_at is None:
-            return
-        if dt.utcnow() - self._started_at < STARTUP_GRACE:
+        if not self.startup_settled:
             return
 
         now_epoch = dt.utcnow().timestamp()
@@ -641,7 +662,7 @@ class IntegrationHealth:
 
     async def _async_sweep_misconfig(self) -> list[dict]:
         # Nothing is evaluated and no finding is touched until HA has finished starting plus STARTUP_GRACE.
-        if self._started_at is None or dt.utcnow() - self._started_at < STARTUP_GRACE:
+        if not self.startup_settled:
             _LOGGER.debug(
                 "HA SOC: skipping misconfiguration sweep, still inside the startup grace"
             )
