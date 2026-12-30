@@ -369,6 +369,10 @@ def async_register_websocket_api(hass: HomeAssistant) -> None:
         ws_access_policy_save,
         ws_access_policy_apply,
         ws_access_policy_issue_password,
+        ws_access_policy_candidates,
+        ws_access_policy_set_kiosk,
+        ws_access_policy_remove_kiosk,
+        ws_actions_list,
         ws_mfa_keys_list,
         ws_mfa_keys_add,
         ws_mfa_keys_remove,
@@ -953,6 +957,130 @@ async def ws_access_policy_issue_password(hass: HomeAssistant, connection, msg: 
     )
     connection.send_result(
         msg["id"], {"username": issued["username"], "password": issued["password"]}
+    )
+
+
+async def _async_edit_access_policy(runtime, connection, msg: dict, edit) -> None:
+    """Run one click edit of the policy file, audit it, and reply with the new review."""
+    try:
+        await edit
+    except AccessPolicyError as err:
+        connection.send_error(msg["id"], err.code, err.message)
+        return
+    state = await runtime.access_policy.async_state()
+    runtime.audit.async_log(
+        ACCESS_AUDIT_WRITE,
+        user_id=connection.user.id,
+        detail={
+            "path": state["path"],
+            "action": msg["type"].rsplit("/", 1)[-1],
+            "kiosk": msg["name"],
+            "sha256_before": msg["expected_sha256"],
+            "sha256_after": state["sha256"],
+        },
+    )
+    connection.send_result(msg["id"], state)
+
+
+_ACCESS_SHA256 = vol.Any(None, vol.All(str, vol.Match(r"^[0-9a-f]{64}$")))
+
+
+@require_owner
+@websocket_api.websocket_command({vol.Required("type"): "ha_soc/access/candidates"})
+@websocket_api.async_response
+async def ws_access_policy_candidates(hass: HomeAssistant, connection, msg: dict) -> None:
+    """The network devices and accounts a kiosk can be picked from."""
+    runtime = _runtime(hass)
+    try:
+        result = await runtime.access_policy.async_candidates(
+            list(runtime.inventory.state["devices"].values())
+        )
+    except AccessPolicyError as err:
+        connection.send_error(msg["id"], err.code, err.message)
+        return
+    connection.send_result(msg["id"], result)
+
+
+@require_owner
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "ha_soc/access/set_kiosk",
+        vol.Required("name"): str,
+        vol.Required("user"): str,
+        vol.Required("sign_in"): str,
+        vol.Optional("address"): vol.Any(None, str),
+        vol.Required("expected_sha256"): _ACCESS_SHA256,
+    }
+)
+@websocket_api.async_response
+async def ws_access_policy_set_kiosk(hass: HomeAssistant, connection, msg: dict) -> None:
+    """Add or replace one kiosk in the policy file. No account or sign-in setting changes."""
+    runtime = _runtime(hass)
+    await _async_edit_access_policy(
+        runtime,
+        connection,
+        msg,
+        runtime.access_policy.async_set_kiosk(
+            msg["name"], msg["user"], msg["sign_in"], msg.get("address"), msg["expected_sha256"]
+        ),
+    )
+
+
+@require_owner
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "ha_soc/access/remove_kiosk",
+        vol.Required("name"): str,
+        vol.Required("expected_sha256"): _ACCESS_SHA256,
+    }
+)
+@websocket_api.async_response
+async def ws_access_policy_remove_kiosk(hass: HomeAssistant, connection, msg: dict) -> None:
+    """Take one kiosk out of the policy file. No account or sign-in setting changes."""
+    runtime = _runtime(hass)
+    await _async_edit_access_policy(
+        runtime,
+        connection,
+        msg,
+        runtime.access_policy.async_remove_kiosk(msg["name"], msg["expected_sha256"]),
+    )
+
+
+@require_soc_access
+@websocket_api.websocket_command({vol.Required("type"): "ha_soc/actions/list"})
+@websocket_api.async_response
+async def ws_actions_list(hass: HomeAssistant, connection, msg: dict) -> None:
+    """The open work across the console as one ranked, grouped list."""
+    from .action_queue import build_action_queue
+    from .outages import outage_report
+
+    runtime = _runtime(hass)
+    data = runtime.store.data
+    access_pending = None
+    if connection.user.is_owner:
+        access = await runtime.access_policy.async_state()
+        if access["errors"]:
+            access_pending = "The kiosk access file has errors"
+        elif access["actions"]:
+            access_pending = "Kiosk changes are waiting to be applied"
+        elif access["provider"]["status"] == "restart_required":
+            access_pending = "Restart Home Assistant to finish the kiosk sign-in change"
+        elif access["provider"]["status"] == "not_included":
+            access_pending = "configuration.yaml does not include the kiosk sign-in file yet"
+    connection.send_result(
+        msg["id"],
+        {
+            "items": build_action_queue(
+                detections=list(data["detections"].values()),
+                vuln_findings=list(data["vuln_findings"].values()),
+                scanner_findings=list(data["scanner_findings"].values()),
+                misconfig_findings=list(data["misconfig_findings"].values()),
+                integration_health=list(data["integration_health"].values()),
+                outages=outage_report(hass, runtime.outages)["outages"],
+                unacknowledged_devices=runtime.inventory.counts()["unacknowledged"],
+                access_pending=access_pending,
+            )
+        },
     )
 
 
