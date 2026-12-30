@@ -24,20 +24,117 @@ ignore:
   - vulnerability: CVE-2026-89147
     package:
       name: net-snmp-libs
-  # 2026-12-03, reviewed 2026-12-14: sqlite-libs is flagged High for
-  # CVE-2026-119586 (command injection through the sqlite3 shell's .recover
-  # output). It needs a process that runs the sqlite3 shell. The Probe image
-  # has the library only as a dependency of the python3 package: no Probe
-  # program imports sqlite3 (grep of ha_soc_probe/ on 2026-12-03; netscan.py
-  # is stdlib only and opens no database), and the sqlite3 shell (the
-  # separate sqlite package) is not installed. Alpine 3.24 ships 3.54.1-r0
-  # and its secdb lists no fix for this CVE (checked 2026-12-14). apk upgrade
-  # in the Dockerfile picks the fix up the day it is published. Review when
-  # Alpine 3.24 publishes a sqlite newer than 3.54.1-r0 or if any Probe
-  # program starts using sqlite3 (backlog.md). The three other sqlite
-  # advisories (CVE-2026-119379, -119374, -119373) and python3
-  # CVE-2026-119170 were ignored here until 2026-12-14; the secdb lists them
-  # as fixed in sqlite 3.54.1-r0 and python3 3.14.11-r0.
-  - vulnerability: CVE-2026-119586
+  # 2026-12-26: curl 8.23.0-r0 is flagged High for the ten advisories below,
+  # all fixed in 8.24.0. Each is in code that Alpine's curl does not contain:
+  # `curl -V` in both images lists OpenSSL as the only TLS library, no scp or
+  # sftp protocol and no HTTP3 feature. Alpine edge has 8.24.0; the upgrade
+  # for 3.24 is open as alpine/aports merge request 113968, and apk upgrade
+  # in both Dockerfiles picks it up. Remove all ten then (backlog.md).
+  # GnuTLS, wolfSSL, Schannel or Apple SecTrust builds only:
+  - vulnerability: CVE-2026-111483
     package:
-      name: sqlite-libs
+      name: curl
+  - vulnerability: CVE-2026-111484
+    package:
+      name: curl
+  - vulnerability: CVE-2026-111953
+    package:
+      name: curl
+  - vulnerability: CVE-2026-115528
+    package:
+      name: curl
+  - vulnerability: CVE-2026-115529
+    package:
+      name: curl
+  - vulnerability: CVE-2026-124332
+    package:
+      name: curl
+  - vulnerability: CVE-2026-124335
+    package:
+      name: curl
+  # SCP upload through libssh2:
+  - vulnerability: CVE-2026-124334
+    package:
+      name: curl
+  # HTTP/3 through an HTTP/2 proxy:
+  - vulnerability: CVE-2026-125701
+    package:
+      name: curl
+  # A program that duplicates a libcurl handle after sending mail. The curl
+  # project lists the library only, not the tool, and the curl package is
+  # the only one in either image that needs libcurl:
+  - vulnerability: CVE-2026-125700
+    package:
+      name: curl
+  # 2026-12-26, accepted by the owner until Alpine 3.24 ships curl 8.24.0:
+  # unlike the ten above, the code for these five is in Alpine's curl. No
+  # script in either image reaches it: every curl call is one plain HTTP
+  # request to the Supervisor or the Docker socket, without redirects. In the
+  # Terminal, the person at the shell could type a command that does. Remove
+  # with the ten above, or sooner if a script starts using one of these
+  # (backlog.md).
+  # An OpenSSL provider selected for the transfer:
+  - vulnerability: CVE-2026-111878
+    package:
+      name: curl
+  - vulnerability: CVE-2026-111952
+    package:
+      name: curl
+  # Two TLS schemes in one command, with an attacker on the network:
+  - vulnerability: CVE-2026-111950
+    package:
+      name: curl
+  # `curl -O -J` against a hostile server:
+  - vulnerability: CVE-2026-111951
+    package:
+      name: curl
+  # A redirected upload that fails, then a non-HTTP transfer in one command:
+  - vulnerability: CVE-2026-111954
+    package:
+      name: curl
+  # 2026-12-30: busybox 1.37.0-r35 is flagged High for CVE-2026-157324. The
+  # httpd applet copies a request's Proxy header into HTTP_PROXY for the CGI
+  # it starts, so a CGI that makes outbound HTTP requests can be sent through
+  # an attacker's proxy. The Probe does not contain the applet: Alpine's main
+  # busybox is built without httpd (CONFIG_HTTPD is not set in aports
+  # main/busybox/busyboxconfig) and busybox-extras is not installed there.
+  # The Terminal does run it, as the run/transcript listener on 7682. Accepted
+  # there because the header gives a caller nothing new: httpd checks the
+  # basic-auth credential before it starts any CGI (networking/httpd.c,
+  # handle_incoming_and_exit()), all of /cgi-bin is under the paired
+  # credential, and a caller who holds it can already run any command through
+  # cgi-bin/run. Neither CGI script makes an outbound request itself, and
+  # 7682 is not a published port, so only the Supervisor network reaches it.
+  # No Alpine 3.24 build carries a fix. Review when Alpine publishes a busybox
+  # newer than 1.37.0-r35, or if a path under the docroot is ever served
+  # without the credential (backlog.md).
+  - vulnerability: CVE-2026-157324
+    package:
+      name: busybox
+  - vulnerability: CVE-2026-157324
+    package:
+      name: busybox-binsh
+  - vulnerability: CVE-2026-157324
+    package:
+      name: busybox-extras
+  - vulnerability: CVE-2026-157324
+    package:
+      name: ssl_client
+  # 2026-12-30: OpenSSL 3.5.10-r0 is flagged High for CVE-2026-120664, which
+  # OpenSSL itself rates Low: a certificate with a non-canonical RFC 3779
+  # extension can cost about a minute of CPU in path validation, with no
+  # memory corruption, and only when the application's verify callback
+  # accepts verification errors. Nothing in either image installs such a
+  # callback. netscan.py in the Probe is the one program that handshakes with
+  # hosts it does not trust, and CPython's callback returns an OpenSSL error
+  # unchanged (Modules/_ssl.c, _ssl_verify_callback()), so validation stops
+  # at the first one. curl sets no callback, and every scripted curl call is
+  # plain HTTP. ttyd runs without TLS, and sshd and snmpd use the library for
+  # ciphers and digests, not certificate chains. Fixed in 3.5.11; apk upgrade
+  # in both Dockerfiles picks it up. Remove both entries then (backlog.md).
+  - vulnerability: CVE-2026-120664
+    package:
+      name: libcrypto3
+  - vulnerability: CVE-2026-120664
+    package:
+      name: libssl3
