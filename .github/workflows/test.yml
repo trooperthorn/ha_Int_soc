@@ -3,6 +3,8 @@ name: Test
 
 on:
   push:
+    branches:
+      - main
   pull_request:
   workflow_dispatch:
   # workflow_call lets release.yml reuse these exact jobs.
@@ -11,6 +13,13 @@ on:
 # Read-only token: the jobs only read the repository.
 permissions:
   contents: read
+
+# A new push to a pull request cancels its outdated run. Every other run gets its
+# own group. The name is literal because github.workflow names the caller when
+# release.yml reuses a workflow.
+concurrency:
+  group: test-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   pytest:
