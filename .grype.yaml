@@ -24,22 +24,6 @@ ignore:
   - vulnerability: CVE-2026-89147
     package:
       name: net-snmp-libs
-  # 2026-12-26: sqlite-libs 3.54.1-r1 is flagged High for CVE-2026-154739 and
-  # CVE-2026-154740, heap overflows in the FTS5 full-text module. Both need a
-  # process that runs attacker-chosen SQL or opens a crafted database. The
-  # Probe image has the library only as a dependency of the python3 package:
-  # neither Probe program loads sqlite3 (checked in the image by importing
-  # both and reading sys.modules) and the sqlite3 shell (the separate sqlite
-  # package) is not installed. No sqlite release fixes them yet; the advisories
-  # name 3.55.0, the version in Alpine edge, as affected. Review when Alpine
-  # 3.24 publishes a sqlite newer than 3.54.1-r1 or if any Probe program
-  # starts using sqlite3 (backlog.md).
-  - vulnerability: CVE-2026-154739
-    package:
-      name: sqlite-libs
-  - vulnerability: CVE-2026-154740
-    package:
-      name: sqlite-libs
   # 2026-12-26: curl 8.23.0-r0 is flagged High for the ten advisories below,
   # all fixed in 8.24.0. Each is in code that Alpine's curl does not contain:
   # `curl -V` in both images lists OpenSSL as the only TLS library, no scp or
@@ -108,3 +92,49 @@ ignore:
   - vulnerability: CVE-2026-111954
     package:
       name: curl
+  # 2026-12-30: busybox 1.37.0-r35 is flagged High for CVE-2026-157324. The
+  # httpd applet copies a request's Proxy header into HTTP_PROXY for the CGI
+  # it starts, so a CGI that makes outbound HTTP requests can be sent through
+  # an attacker's proxy. The Probe does not contain the applet: Alpine's main
+  # busybox is built without httpd (CONFIG_HTTPD is not set in aports
+  # main/busybox/busyboxconfig) and busybox-extras is not installed there.
+  # The Terminal does run it, as the run/transcript listener on 7682. Accepted
+  # there because the header gives a caller nothing new: httpd checks the
+  # basic-auth credential before it starts any CGI (networking/httpd.c,
+  # handle_incoming_and_exit()), all of /cgi-bin is under the paired
+  # credential, and a caller who holds it can already run any command through
+  # cgi-bin/run. Neither CGI script makes an outbound request itself, and
+  # 7682 is not a published port, so only the Supervisor network reaches it.
+  # No Alpine 3.24 build carries a fix. Review when Alpine publishes a busybox
+  # newer than 1.37.0-r35, or if a path under the docroot is ever served
+  # without the credential (backlog.md).
+  - vulnerability: CVE-2026-157324
+    package:
+      name: busybox
+  - vulnerability: CVE-2026-157324
+    package:
+      name: busybox-binsh
+  - vulnerability: CVE-2026-157324
+    package:
+      name: busybox-extras
+  - vulnerability: CVE-2026-157324
+    package:
+      name: ssl_client
+  # 2026-12-30: OpenSSL 3.5.10-r0 is flagged High for CVE-2026-120664, which
+  # OpenSSL itself rates Low: a certificate with a non-canonical RFC 3779
+  # extension can cost about a minute of CPU in path validation, with no
+  # memory corruption, and only when the application's verify callback
+  # accepts verification errors. Nothing in either image installs such a
+  # callback. netscan.py in the Probe is the one program that handshakes with
+  # hosts it does not trust, and CPython's callback returns an OpenSSL error
+  # unchanged (Modules/_ssl.c, _ssl_verify_callback()), so validation stops
+  # at the first one. curl sets no callback, and every scripted curl call is
+  # plain HTTP. ttyd runs without TLS, and sshd and snmpd use the library for
+  # ciphers and digests, not certificate chains. Fixed in 3.5.11; apk upgrade
+  # in both Dockerfiles picks it up. Remove both entries then (backlog.md).
+  - vulnerability: CVE-2026-120664
+    package:
+      name: libcrypto3
+  - vulnerability: CVE-2026-120664
+    package:
+      name: libssl3
