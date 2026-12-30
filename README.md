@@ -487,7 +487,7 @@ sha256sum --check SHA256SUMS --ignore-missing
 gh attestation verify ha_soc.zip -R trooperthorn/ha_Int_soc
 ```
 [`.github/workflows/validate.yml`](.github/workflows/validate.yml) runs the
-HACS validator on every push, catching a manifest/`hacs.json` problem
+HACS validator on every pull request and push to `main`, catching a manifest/`hacs.json` problem
 before it can ship.
 
 First install after this lands: in HACS remove and re-add the HA SOC
