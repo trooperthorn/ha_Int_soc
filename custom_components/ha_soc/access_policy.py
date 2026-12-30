@@ -255,6 +255,53 @@ def render_auth_providers(trusted: dict[str, str]) -> str:
     )
 
 
+def render_policy(policy: ParsedPolicy) -> str:
+    """The policy file for these entries, as the panel's click actions write it."""
+    return (
+        "# HA SOC access policy. Nothing changes until the owner applies it in HA SOC.\n"
+        "# Kiosks & Access in the panel rewrites this file; comments added here are not kept.\n"
+        + yaml.safe_dump(
+            {"version": 1, "kiosks": policy.kiosks, "accounts": policy.accounts},
+            sort_keys=False,
+            allow_unicode=True,
+        )
+    )
+
+
+def _device_candidate(device: dict[str, Any]) -> dict[str, Any] | None:
+    """A network inventory device as a kiosk choice; None when it has no usable address."""
+    addresses = sorted(
+        (item for item in device.get("addresses") or [] if item.get("ip")),
+        key=lambda item: str(item.get("since") or ""),
+        reverse=True,
+    )
+    try:
+        address = _address(addresses[0]["ip"]) if addresses else None
+    except vol.Invalid:
+        address = None
+    if address is None or ":" in address:
+        return None
+    notes = []
+    if device.get("mac_kind") == "local":
+        notes.append(
+            "This device uses a private (randomised) MAC address, so its address can change. "
+            "Turn that off for your network on the device and give it a fixed IP in UniFi"
+        )
+    elif len(addresses) > 1:
+        notes.append("This device has changed address before. Give it a fixed IP in UniFi")
+    unifi = device.get("unifi") or {}
+    return {
+        "id": device.get("id"),
+        "name": device.get("label") or (device.get("display_name") or {}).get("value") or address,
+        "address": address,
+        "mac": next(iter(device.get("macs") or []), None),
+        "wired": unifi.get("wired"),
+        "vlan": unifi.get("vlan"),
+        "last_seen": device.get("last_seen"),
+        "notes": notes,
+    }
+
+
 def _read_sync(path: str) -> str | None:
     """The file's text, or None when it does not exist; sync, executor-only."""
     if os.path.islink(path) or os.path.islink(os.path.dirname(path)):
@@ -548,6 +595,91 @@ class AccessPolicyManager:
             "provider": provider,
             "review_id": review_id,
         }
+
+    async def async_candidates(self, devices: list[dict[str, Any]]) -> dict[str, Any]:
+        """The network devices and accounts a kiosk can be made from, without typing either."""
+        text = await self._async_read(POLICY_FILE)
+        policy = parse_policy(text) if text is not None else ParsedPolicy()
+        by_address = {kiosk.get("address"): kiosk["name"] for kiosk in policy.kiosks}
+        users = await self.users.async_list_users()
+        by_user: dict[str, str] = {}
+        for kiosk in policy.kiosks:
+            user, _ = _find_user(kiosk["user"], users)
+            if user:
+                by_user[user["id"]] = kiosk["name"]
+        candidates = [item for item in map(_device_candidate, devices) if item]
+        for item in candidates:
+            item["kiosk"] = by_address.get(item["address"])
+        candidates.sort(key=lambda item: str(item["name"]).lower())
+        accounts = []
+        for user in users:
+            reason = None
+            if user["is_owner"]:
+                reason = "The owner cannot be a kiosk account"
+            elif GROUP_ID_ADMIN in user["groups"]:
+                reason = "An administrator cannot be a kiosk account"
+            accounts.append(
+                {
+                    "id": user["id"],
+                    "name": user["name"],
+                    "is_active": user["is_active"],
+                    "local_only": user["local_only"],
+                    "kiosk": by_user.get(user["id"]),
+                    "reason": reason,
+                }
+            )
+        accounts.sort(key=lambda item: str(item["name"]).lower())
+        return {"devices": candidates, "accounts": accounts}
+
+    async def _async_edit(self, expected_sha256: str | None, edit: Any) -> None:
+        """Rewrite the policy file after ``edit`` changed its parsed entries."""
+        async with self._lock:
+            current = await self._async_read(POLICY_FILE)
+            if (None if current is None else _sha256(current)) != expected_sha256:
+                raise AccessPolicyError(ERR_CONFLICT, "The file changed on disk since it was loaded")
+            policy = parse_policy(current) if current is not None else ParsedPolicy()
+            if policy.errors:
+                raise AccessPolicyError(
+                    ERR_INVALID, "Fix the access file first: " + "; ".join(policy.errors)
+                )
+            edit(policy)
+            content = render_policy(policy)
+            if errors := parse_policy(content).errors:
+                raise AccessPolicyError(ERR_INVALID, "; ".join(errors))
+            await self._async_write(POLICY_FILE, content)
+
+    async def async_set_kiosk(
+        self,
+        name: str,
+        user: str,
+        sign_in: str,
+        address: str | None,
+        expected_sha256: str | None,
+    ) -> None:
+        """Add the kiosk to the file, or replace the one with this name. Applies nothing."""
+        kiosk = {"name": name, "user": user, "sign_in": sign_in}
+        if address is not None:
+            kiosk["address"] = address
+
+        def edit(policy: ParsedPolicy) -> None:
+            for index, existing in enumerate(policy.kiosks):
+                if existing["name"] == name:
+                    policy.kiosks[index] = kiosk
+                    return
+            policy.kiosks.append(kiosk)
+
+        await self._async_edit(expected_sha256, edit)
+
+    async def async_remove_kiosk(self, name: str, expected_sha256: str | None) -> None:
+        """Take the kiosk out of the file. Its account is left as it is."""
+
+        def edit(policy: ParsedPolicy) -> None:
+            kept = [kiosk for kiosk in policy.kiosks if kiosk["name"] != name]
+            if len(kept) == len(policy.kiosks):
+                raise AccessPolicyError(ERR_NOT_FOUND, "No kiosk has that name")
+            policy.kiosks[:] = kept
+
+        await self._async_edit(expected_sha256, edit)
 
     async def async_save(self, content: str, expected_sha256: str | None) -> None:
         """Write the policy file; refuses a stale digest or an unusable file."""

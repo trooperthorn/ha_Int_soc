@@ -71,7 +71,7 @@ async def password_provider(hass: HomeAssistant):
     return auth_ha.async_get_provider(hass)
 
 
-async def _call(hass, handler, user, msg_type, **payload) -> MagicMock:
+async def _call(hass, handler, user, msg_type, /, **payload) -> MagicMock:
     connection = MagicMock()
     connection.user = user
     handler(hass, connection, {"id": 1, "type": msg_type, **payload})
@@ -456,3 +456,148 @@ async def test_password_refused_for_unknown_and_trusted_kiosks(hass, entry, owne
     _write(hass, ADDRESS_KIOSK)
     assert _error(await _issue(hass, owner, "Nope")) == ap.ERR_NOT_FOUND
     assert _error(await _issue(hass, owner, "Hall panel")) == ap.ERR_NOT_FOUND
+
+
+# --- click edits -----------------------------------------------------------
+
+TABLET = {
+    "id": "d_tab",
+    "macs": ["66:ec:07:4b:94:8a"],
+    "mac_kind": "local",
+    "addresses": [
+        {"ip": "192.168.30.70", "since": "2026-12-16T00:00:00+00:00"},
+        {"ip": "192.168.30.97", "since": "2026-11-28T00:00:00+00:00"},
+    ],
+    "display_name": {"value": "Kitchen-Tab", "source": "unifi"},
+    "unifi": {"vlan": 30, "ssid": "IoT", "wired": False},
+    "last_seen": "2026-12-22T00:00:00+00:00",
+}
+PUBLIC = {"id": "d_pub", "macs": [], "addresses": [{"ip": "8.8.8.8", "since": "x"}]}
+
+
+async def _set_kiosk(hass, owner, sha256, **payload) -> MagicMock:
+    return await _call(
+        hass,
+        wa.ws_access_policy_set_kiosk,
+        owner,
+        "ha_soc/access/set_kiosk",
+        expected_sha256=sha256,
+        **payload,
+    )
+
+
+@pytest.mark.parametrize(
+    ("handler", "payload"),
+    [
+        (wa.ws_access_policy_candidates, {}),
+        (
+            wa.ws_access_policy_set_kiosk,
+            {"name": "K", "user": "K", "sign_in": "password", "expected_sha256": None},
+        ),
+        (wa.ws_access_policy_remove_kiosk, {"name": "K", "expected_sha256": None}),
+    ],
+)
+async def test_click_commands_are_owner_only(hass, entry, owner, handler, payload) -> None:
+    entry.runtime_data.store.settings["access_level"] = ACCESS_LEVEL_OWNER_AND_ADMINS
+    admin = await hass.auth.async_create_user("Admin2", group_ids=[GROUP_ID_ADMIN])
+    connection = MagicMock()
+    connection.user = admin
+    with pytest.raises(Unauthorized):
+        handler(hass, connection, {"id": 1, "type": "x", **payload})
+
+
+async def test_candidates_list_devices_and_accounts(hass, entry, owner) -> None:
+    await hass.auth.async_create_user("Kitchen Kiosk", group_ids=[GROUP_ID_USER])
+    _write(hass, ADDRESS_KIOSK.replace("192.168.50.20", "192.168.30.70"))
+    entry.runtime_data.inventory.state["devices"] = {"d_tab": TABLET, "d_pub": PUBLIC}
+
+    result = _result(
+        await _call(hass, wa.ws_access_policy_candidates, owner, "ha_soc/access/candidates")
+    )
+
+    [device] = result["devices"]
+    assert device["name"] == "Kitchen-Tab"
+    # The newest address, and a warning because a private MAC lets it move.
+    assert device["address"] == "192.168.30.70"
+    assert "private" in device["notes"][0]
+    assert device["kiosk"] == "Hall panel"
+    accounts = {account["name"]: account for account in result["accounts"]}
+    assert accounts["Owner"]["reason"]
+    assert accounts["Kitchen Kiosk"]["reason"] is None
+
+
+async def test_set_kiosk_writes_the_file_and_changes_nothing_else(hass, entry, owner) -> None:
+    existing = await hass.auth.async_create_user("Kitchen Kiosk", group_ids=[GROUP_ID_USER])
+
+    state = _result(
+        await _set_kiosk(
+            hass,
+            owner,
+            None,
+            name="Kitchen tablet",
+            user="Kitchen Kiosk",
+            sign_in="trusted_address",
+            address="192.168.30.70",
+        )
+    )
+
+    # The existing account is matched, not duplicated, and is untouched until Apply.
+    assert state["kiosks"][0]["user_id"] == existing.id
+    assert not any(action["action"] == "create_user" for action in state["actions"])
+    assert existing.local_only is False
+    assert ap.parse_policy(state["content"]).kiosks == [
+        {
+            "name": "Kitchen tablet",
+            "user": "Kitchen Kiosk",
+            "sign_in": "trusted_address",
+            "address": "192.168.30.70",
+        }
+    ]
+    [audit] = _audited(entry, ap.AUDIT_CATEGORY_WRITE)
+    assert audit["action"] == "set_kiosk" and audit["kiosk"] == "Kitchen tablet"
+
+    # The same name replaces the entry; accounts listed by hand are kept.
+    state = _result(
+        await _set_kiosk(
+            hass, owner, state["sha256"], name="Kitchen tablet", user="Kitchen Kiosk", sign_in="password"
+        )
+    )
+    assert [kiosk["sign_in"] for kiosk in state["kiosks"]] == ["password"]
+
+
+async def test_set_kiosk_refuses_bad_input_and_stale_files(hass, entry, owner) -> None:
+    path = _write(hass, ADDRESS_KIOSK)
+    sha256 = (await _get(hass, owner))["sha256"]
+    payload = {"name": "Porch", "user": "Porch Kiosk", "sign_in": "trusted_address"}
+
+    assert _error(await _set_kiosk(hass, owner, "0" * 64, address="192.168.1.9", **payload)) == ap.ERR_CONFLICT
+    assert _error(await _set_kiosk(hass, owner, sha256, address="8.8.8.8", **payload)) == ap.ERR_INVALID
+    assert _error(await _set_kiosk(hass, owner, sha256, **payload)) == ap.ERR_INVALID
+    # A second kiosk on an address already in use is the file's own duplicate rule.
+    assert _error(await _set_kiosk(hass, owner, sha256, address="192.168.50.20", **payload)) == ap.ERR_INVALID
+    with open(path, encoding="utf-8") as file:
+        assert file.read() == ADDRESS_KIOSK
+
+    _write(hass, "version: 1\nkiosks: [")
+    broken = (await _get(hass, owner))["sha256"]
+    assert _error(await _set_kiosk(hass, owner, broken, address="192.168.1.9", **payload)) == ap.ERR_INVALID
+
+
+async def test_remove_kiosk(hass, entry, owner) -> None:
+    _write(hass, ADDRESS_KIOSK)
+    sha256 = (await _get(hass, owner))["sha256"]
+
+    async def remove(name, digest):
+        return await _call(
+            hass,
+            wa.ws_access_policy_remove_kiosk,
+            owner,
+            "ha_soc/access/remove_kiosk",
+            name=name,
+            expected_sha256=digest,
+        )
+
+    assert _error(await remove("Nope", sha256)) == ap.ERR_NOT_FOUND
+    state = _result(await remove("Hall panel", sha256))
+    assert state["kiosks"] == []
+    assert state["errors"] == []
