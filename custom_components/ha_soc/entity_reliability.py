@@ -8,9 +8,16 @@ from __future__ import annotations
 
 from typing import Any
 
+from homeassistant.components.binary_sensor import BinarySensorDeviceClass
 from homeassistant.config_entries import ConfigEntryState
-from homeassistant.const import ATTR_RESTORED, STATE_UNAVAILABLE, STATE_UNKNOWN
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.const import (
+    ATTR_DEVICE_CLASS,
+    ATTR_RESTORED,
+    STATE_OFF,
+    STATE_UNAVAILABLE,
+    STATE_UNKNOWN,
+)
+from homeassistant.core import HomeAssistant, State, callback
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 
 # Domains whose resting state is unknown: a button never pressed, an event never fired.
@@ -30,6 +37,9 @@ NORMAL_UNKNOWN_DOMAINS = frozenset(
         "wake_word",
     }
 )
+
+# A value in these says when something was last used, or which firmware is known, not that the device answers.
+_NOT_A_READING_DOMAINS = NORMAL_UNKNOWN_DOMAINS | {"update"}
 
 CAUSE_ORPHAN = "orphan"
 CAUSE_ENTRY_NOT_LOADED = "entry_not_loaded"
@@ -61,30 +71,50 @@ def entity_state_counts(hass: HomeAssistant) -> dict[str, int]:
     }
 
 
+def _shows_device_answers(state: State) -> bool:
+    """Whether this state is a reading taken from the device."""
+    if state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+        return False
+    if state.domain in _NOT_A_READING_DOMAINS:
+        return False
+    return not (
+        state.domain == "binary_sensor"
+        and state.state == STATE_OFF
+        and state.attributes.get(ATTR_DEVICE_CLASS) == BinarySensorDeviceClass.CONNECTIVITY
+    )
+
+
+@callback
+def live_devices(hass: HomeAssistant) -> set[tuple[str, str | None]]:
+    """The (device, config entry) pairs where an entity has a reading from the device."""
+    entity_registry = er.async_get(hass)
+    live: set[tuple[str, str | None]] = set()
+    for state in hass.states.async_all():
+        if not _shows_device_answers(state):
+            continue
+        registry_entry = entity_registry.async_get(state.entity_id)
+        if registry_entry is not None and registry_entry.device_id:
+            live.add((registry_entry.device_id, registry_entry.config_entry_id))
+    return live
+
+
 @callback
 def list_unreliable_entities(hass: HomeAssistant) -> dict[str, Any]:
     """Every unavailable or unknown state with its integration, device and cause.
 
     An unavailable entity whose config entry is not loaded gets entry_not_loaded
     even when its state was restored, because the entry is what to fix. An
-    unavailable entity on a device where another entity has a real state is
-    device_reachable: the device answers and the integration marks this one
-    unavailable by design (a zone control while its zone is off). Any other
-    unavailable entity, including one with no config entry (YAML, templates),
-    is source_offline.
+    unavailable entity on a device where another entity of the same config entry
+    has a real reading is device_reachable: the device answers and the
+    integration marks this one unavailable by design (a zone control while its
+    zone is off). Any other unavailable entity, including one with no config
+    entry (YAML, templates), is source_offline.
     """
     entity_registry = er.async_get(hass)
     device_registry = dr.async_get(hass)
-    states = hass.states.async_all()
-    live_devices: set[str] = set()
-    for state in states:
-        if state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
-            continue
-        registry_entry = entity_registry.async_get(state.entity_id)
-        if registry_entry is not None and registry_entry.device_id:
-            live_devices.add(registry_entry.device_id)
+    live = live_devices(hass)
     rows: list[dict[str, Any]] = []
-    for state in states:
+    for state in hass.states.async_all():
         if state.state not in (STATE_UNAVAILABLE, STATE_UNKNOWN):
             continue
         registry_entry = entity_registry.async_get(state.entity_id)
@@ -108,7 +138,10 @@ def list_unreliable_entities(hass: HomeAssistant) -> dict[str, Any]:
             cause = CAUSE_ENTRY_NOT_LOADED
         elif state.attributes.get(ATTR_RESTORED):
             cause = CAUSE_ORPHAN
-        elif device is not None and device.id in live_devices:
+        elif (
+            device is not None
+            and (device.id, registry_entry.config_entry_id) in live
+        ):
             cause = CAUSE_DEVICE_REACHABLE
         else:
             cause = CAUSE_SOURCE_OFFLINE

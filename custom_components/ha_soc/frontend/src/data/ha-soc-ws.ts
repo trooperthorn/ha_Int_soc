@@ -99,6 +99,8 @@ export interface DashboardSummary {
   detection_severity_counts: Record<string, number>;
   // unknown leaves out normal_unknown, the domains that rest at unknown (entity_reliability.py).
   entity_state_counts: { unavailable: number; unknown: number; normal_unknown: number; total: number };
+  // Lines of outages.py's outage_report(), not entities; incomplete until startup_settled.
+  outage_counts: { outages: number; settling: number; startup_settled: boolean };
 }
 
 // Mirrors entity_reliability.py's list_unreliable_entities().
@@ -121,11 +123,45 @@ export interface EntityReliabilityRow {
   device_id: string | null;
   device_name: string | null;
   cause: EntityReliabilityCause;
+  // Null on unknown rows. since_exact is false when the outage was already running when first seen.
+  since: string | null;
+  since_exact: boolean | null;
+  settling: boolean;
+  outage: string | null;
+}
+
+export type OutageKind = "integration" | "network" | "device" | "partial_device" | "leftover" | "entity";
+
+// Mirrors outages.py's outage_report().
+export interface OutageLine {
+  key: string;
+  kind: OutageKind;
+  title: string;
+  platform: string | null;
+  config_entry_id: string | null;
+  config_entry_state: string | null;
+  since: string;
+  since_exact: boolean;
+  latest: string;
+  entity_count: number;
+  devices_out: number | null;
+  devices_total: number | null;
+}
+
+export interface DeviceWithoutEntities {
+  device_id: string;
+  name: string;
+  config_entry_title: string;
+  platform: string;
 }
 
 export interface EntityReliabilityReport {
   entities: EntityReliabilityRow[];
   counts: Record<EntityReliabilityCause, number>;
+  outages: OutageLine[];
+  settling: number;
+  devices_without_entities: DeviceWithoutEntities[];
+  startup_settled: boolean;
 }
 
 // Mirrors vulns.py's DEVICE_STATUS_*: live availability, a separate axis from severity.
@@ -2428,6 +2464,71 @@ export const applyAccessPolicy = (hass: HomeAssistant, reviewId: string) =>
 
 export const issueKioskPassword = (hass: HomeAssistant, kiosk: string) =>
   ws<{ username: string; password: string }>(hass, { type: "ha_soc/access/issue_password", kiosk });
+
+export interface KioskDeviceCandidate {
+  id: string;
+  name: string;
+  address: string;
+  mac: string | null;
+  wired: boolean | null;
+  vlan: number | string | null;
+  last_seen: string | null;
+  notes: string[];
+  // The kiosk already using this address, if any.
+  kiosk: string | null;
+}
+
+export interface KioskAccountCandidate {
+  id: string;
+  name: string;
+  is_active: boolean;
+  local_only: boolean;
+  kiosk: string | null;
+  // Why this account cannot be a kiosk account; null when it can.
+  reason: string | null;
+}
+
+export const fetchKioskCandidates = (hass: HomeAssistant) =>
+  ws<{ devices: KioskDeviceCandidate[]; accounts: KioskAccountCandidate[] }>(hass, {
+    type: "ha_soc/access/candidates",
+  });
+
+export const setKiosk = (
+  hass: HomeAssistant,
+  kiosk: { name: string; user: string; sign_in: string; address: string | null },
+  expectedSha256: string | null
+) =>
+  ws<AccessPolicyState>(hass, {
+    type: "ha_soc/access/set_kiosk",
+    name: kiosk.name,
+    user: kiosk.user,
+    sign_in: kiosk.sign_in,
+    address: kiosk.address,
+    expected_sha256: expectedSha256,
+  });
+
+export const removeKiosk = (hass: HomeAssistant, name: string, expectedSha256: string | null) =>
+  ws<AccessPolicyState>(hass, { type: "ha_soc/access/remove_kiosk", name, expected_sha256: expectedSha256 });
+
+// --- Action queue ------------------------------------------------------------
+
+export interface ActionItem {
+  id: string;
+  source: string;
+  severity: "critical" | "high" | "medium" | "low" | "info";
+  title: string;
+  count: number;
+  why: string;
+  action: string;
+  // The console tab that owns this work; null when it is handled in the queue or in Home Assistant.
+  tab: string | null;
+  ha_path?: string;
+  newest: string | null;
+  detection_ids?: string[];
+}
+
+export const fetchActionQueue = (hass: HomeAssistant) =>
+  ws<{ items: ActionItem[] }>(hass, { type: "ha_soc/actions/list" });
 
 // --- UniFi configuration ledger (CM-6) -------------------------------------
 

@@ -143,13 +143,16 @@ URL a parser actually needs stays visible.
   availability tracking, plus concrete hardening checks (cleartext HTTP,
   `trusted_networks` permissiveness, reverse-proxy trust breadth,
   disabled IP-ban, cleartext device admin URLs, cloud-egress inventory,
-  config-directory-mapping add-ons, backup protection), mirrored into
+  config-directory-mapping add-ons, backup protection, age, off-host
+  copy and app coverage), mirrored into
   HA's own Repairs UI. The sweep waits out startup so half-loaded state
   is never misread as misconfiguration, findings you confirmed survive a
   pass that could not see their evidence, and a check that could not
   evaluate says so instead of going quiet.
-- **Kiosks & Access File**: an owner-only section of Users & Access that reads
-  `ha_soc/access.yaml`, a list of kiosks and account settings. Each kiosk gets
+- **Kiosks & Access**: an owner-only section of Users & Access where you pick a
+  network device and an account to make a kiosk. The choices are kept in
+  `ha_soc/access.yaml`, a list of kiosks and account settings that can also be
+  edited by hand. Each kiosk gets
   its own local-only account without administrator rights and signs in either
   from one exact address (Home Assistant's `trusted_networks` provider) or with
   a generated password. Saving the file changes nothing: HA SOC lists the
@@ -526,6 +529,8 @@ custom_components/ha_soc/
 ├── yubico_otp.py  - YubiCloud client for YubiKey touch codes
 ├── probe.py  - optional HA SOC Probe add-on detection + result ingestion
 ├── peripherals.py  - USB/serial device visibility (Local Peripherals tab)
+├── outages.py  - outage start times across restarts, one line per likely cause
+│                           (Entity Reliability tab)
 ├── entity_remap.py  - find/fix broken entity_id references (Entity ReMap tab)
 ├── integration_refs.py  - read-only walkers for references in other integrations'
 │                           config entries and storage (Alarmo) used by Entity ReMap
@@ -540,6 +545,7 @@ custom_components/ha_soc/
 ├── unifi_containment.py  - client containment: plan, apply, release, list
 ├── terminal.py  - the Terminal app's pairing service and the per-session proxy to
 │                           its terminal server (Terminal workspace)
+├── backup_checks.py   - Automatic backup rules: overdue limit, off-host copy, app coverage
 ├── config_hygiene.py  - Spook-inspired broken-reference sweep (service/device/area/
 │                           floor/label/alert/notify-group/person/group/proximity/registry)
 ├── security_health.py  - lock/siren/valve entities + curated integration health (Dashboard)

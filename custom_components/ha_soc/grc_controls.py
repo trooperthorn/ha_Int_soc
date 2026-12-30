@@ -150,6 +150,29 @@ def check_config_baseline(inputs: dict[str, Any]) -> dict[str, Any]:
     return _result(RESULT_PASS, "The UniFi configuration matches the accepted baseline", **evidence)
 
 
+def check_system_backup(inputs: dict[str, Any]) -> dict[str, Any]:
+    backup = inputs.get("backup")
+    if not isinstance(backup, dict):
+        return _result(RESULT_NOT_ASSESSED, "The backup settings have not been evaluated")
+    evidence = dict(backup)
+    if not backup["scheduled"]:
+        return _result(RESULT_FAIL, "No automatic backup is scheduled", **evidence)
+    if backup["overdue"]:
+        return _result(RESULT_FAIL, "The automatic backup is overdue for its schedule", **evidence)
+    gaps = []
+    if backup["last_completed"] is None:
+        gaps.append("none has completed yet")
+    if not backup["protected"]:
+        gaps.append("a location is not encrypted")
+    if backup["local_only"]:
+        gaps.append("copies stay on this host")
+    if backup["uncovered_apps"]:
+        gaps.append(f"{backup['uncovered_apps']} running apps are left out")
+    if gaps:
+        return _result(RESULT_PARTIAL, f"Backups are scheduled, but {', '.join(gaps)}", **evidence)
+    return _result(RESULT_PASS, "Automatic backups are current, encrypted and copied off this host", **evidence)
+
+
 def check_remediation_sla(inputs: dict[str, Any]) -> dict[str, Any]:
     now = inputs["now"]
     open_count = 0
@@ -224,6 +247,17 @@ CONTROLS: tuple[dict[str, Any], ...] = (
         "check": check_config_baseline,
         "rule": "Fails with no accepted UniFi baseline or any drift; not assessed if the controller cannot be read",
         "finding_tables": ["misconfig_findings"],
+    },
+    {
+        "id": "CP-9",
+        "title": "System backup",
+        "soc2": ["A1.2"],
+        "check": check_system_backup,
+        "rule": (
+            "Fails with no automatic backup scheduled or one overdue; partial if unencrypted, "
+            "kept only on this host, or missing a running app"
+        ),
+        "finding_tables": [],
     },
     {
         "id": "RA-5",
@@ -307,6 +341,7 @@ async def async_collect_inputs(hass: HomeAssistant, runtime: Any) -> dict[str, A
         "audit_chain": chain,
         "settings": store.settings,
         "ledger": ledger,
+        "backup": runtime.health.backup_status,
     }
     for table in FINDING_TABLES:
         inputs[table] = store.data.get(table) or {}

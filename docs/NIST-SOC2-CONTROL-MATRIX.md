@@ -46,6 +46,7 @@ falls out of step.
 | AU-9 | Protection of audit information | CC7.2 | Fails unless the local audit hash chain verifies end to end |
 | AU-9(2) | Store audit records on a separate system | CC7.2, CC6.6 | Fails with Syslog export off; partial over UDP, TCP or unverified TLS |
 | CM-6 | Configuration settings baseline (UniFi) | CC7.1, CC8.1 | Fails with no accepted UniFi baseline or any drift; not assessed if the controller cannot be read |
+| CP-9 | System backup | A1.2 | Fails with no automatic backup scheduled or one overdue; partial if unencrypted, kept only on this host, or missing a running app |
 | RA-5 | Vulnerability remediation within SLA | CC7.1 | Fails if a critical finding is open over 15 days or a high one over 30 |
 <!-- grc-catalog:end -->
 

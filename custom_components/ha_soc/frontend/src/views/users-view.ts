@@ -508,7 +508,7 @@ export class HaSocUsersView extends HaSocCustomizableView {
     if (this._isOwner) {
       sections.push({
         id: "access_policy",
-        title: "Kiosks & Access File",
+        title: "Kiosks & Access",
         render: () =>
           html`<ha-soc-access-policy
             .hass=${this.hass}

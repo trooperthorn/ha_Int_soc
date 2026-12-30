@@ -24,7 +24,7 @@ from homeassistant.config_entries import (
     ConfigEntryChange,
     ConfigEntryState,
 )
-from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
+from homeassistant.const import EVENT_HOMEASSISTANT_STARTED, STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
@@ -36,11 +36,13 @@ import homeassistant.util.dt as dt
 from yarl import URL
 
 from .audit import BAN_LOGGER_NAME
+from .backup_checks import backup_age, is_local_only, select_fields, uncovered_apps
 from .config_hygiene import HYGIENE_COULD_NOT_EVALUATE, HygieneResult
 from .const import (
     CONF_HYGIENE_SCAN_YAML_DASHBOARDS,
     DEFAULT_HYGIENE_SCAN_YAML_DASHBOARDS,
     DOMAIN,
+    FAILING_ENTRY_STATES,
     PROBE_ADDON_NAME,
     SEVERITY_CRITICAL,
     SEVERITY_HIGH,
@@ -52,6 +54,7 @@ from .const import (
     STATUS_RESOLVED,
 )
 from .containers import cached_addons_info
+from .entity_reliability import NORMAL_UNKNOWN_DOMAINS
 from .store import HaSocData
 
 _LOGGER = logging.getLogger(__name__)
@@ -95,12 +98,6 @@ ISSUE_CATEGORIES = (
 COLLECTION_UNAVAILABLE_RATIO_THRESHOLD = 0.2
 
 ERROR_COUNT_ISSUE_THRESHOLD = 5
-
-_FAILING_STATES = (
-    ConfigEntryState.SETUP_ERROR,
-    ConfigEntryState.MIGRATION_ERROR,
-    ConfigEntryState.FAILED_UNLOAD,
-)
 
 # Only the official add-on's slug is known; other SSH add-ons match by name/slug substring.
 _KNOWN_SSH_ADDON_SLUGS = {"core_ssh"}
@@ -251,16 +248,19 @@ class IntegrationHealth:
         self.inventory: Any = None
 
         self._logger_prefixes: list[tuple[str, str]] = []
-        self._entities_by_entry: dict[str, list[str]] = {}
         self._error_buckets: dict[str, dict[int, int]] = {}
         self._retry_buckets: dict[str, dict[int, int]] = {}
         self._unavail_samples: dict[str, list[tuple[float, float]]] = {}
+        # Ratios from before a restart, used until the first sampling pass has run.
+        self._restored_ratios: dict[str, float] = {}
         self._started_at: datetime | None = None
         # True once a full misconfiguration sweep has run, so a finding that is absent means clean.
         self.misconfig_sweep_ran = False
         # Why the backup store could not be judged on the last run of the backup check, or None
         # when it was read (or is absent). The Observe push reports the source as unavailable.
         self.backup_unreadable: str | None = None
+        # What control CP-9 reads; None until a pass could evaluate the backup settings.
+        self.backup_status: dict[str, Any] | None = None
         # In-memory only; resets on every reload for a fresh grace window, like _started_at.
         self._probe_unreported_since: datetime | None = None
         # The sweep that setup started in the background; a caller during it waits for its result.
@@ -289,6 +289,9 @@ class IntegrationHealth:
         # case: removing it unloads HA SOC before core announces the removal.
         for stale_id in set(records) - set(current):
             records.pop(stale_id, None)
+        self._restored_ratios = {
+            entry_id: record.get("unavailable_ratio", 0.0) for entry_id, record in records.items()
+        }
         for entry_id, entry in current.items():
             records[entry_id] = self._build_health_record(entry)
         self._store.async_schedule_save()
@@ -344,6 +347,11 @@ class IntegrationHealth:
         self._started_unsub = None
         self._started_at = dt.utcnow()
 
+    @property
+    def startup_settled(self) -> bool:
+        """Whether Home Assistant has started and STARTUP_GRACE has passed since."""
+        return self._started_at is not None and dt.utcnow() - self._started_at >= STARTUP_GRACE
+
     async def _on_entry_changed(
         self, change: ConfigEntryChange, entry: ConfigEntry
     ) -> None:
@@ -367,6 +375,23 @@ class IntegrationHealth:
         )
         self._store.async_schedule_save()
 
+    def _retrying_since(self, entry: ConfigEntry) -> str | None:
+        """When this entry's setup began to retry, or None if it is not retrying.
+
+        An attempt in progress and an entry not yet set up after a restart keep
+        the stored time; loading, a permanent failure and disabling clear it.
+        """
+        if entry.disabled_by is not None:
+            return None
+        since = (
+            self._store.data["integration_health"].get(entry.entry_id, {}).get("retrying_since")
+        )
+        if entry.state is ConfigEntryState.SETUP_RETRY:
+            return since or _iso_now()
+        if entry.state in (ConfigEntryState.SETUP_IN_PROGRESS, ConfigEntryState.NOT_LOADED):
+            return since
+        return None
+
     def _build_health_record(self, entry: ConfigEntry) -> dict:
         now_hour = _hour_bucket(dt.utcnow())
         return {
@@ -374,6 +399,7 @@ class IntegrationHealth:
             "domain": entry.domain,
             "title": entry.title,
             "state": entry.state.value,
+            "retrying_since": self._retrying_since(entry),
             "reason": entry.reason,
             "disabled_by": entry.disabled_by.value if entry.disabled_by else None,
             "error_count_24h": _prune_and_sum(
@@ -422,7 +448,7 @@ class IntegrationHealth:
     def _issue_category(record: dict, reauth_entry_ids: set[str], debug_domains: set[str]) -> str:
         if record["entry_id"] in reauth_entry_ids:
             return ISSUE_CATEGORY_CREDENTIAL
-        if record["state"] in (s.value for s in _FAILING_STATES):
+        if record["state"] in FAILING_ENTRY_STATES:
             return ISSUE_CATEGORY_FAILING
         if record["state"] == ConfigEntryState.SETUP_RETRY.value:
             return ISSUE_CATEGORY_COMMUNICATION
@@ -456,15 +482,6 @@ class IntegrationHealth:
         # Longest prefix first so a specific manifest-declared logger name wins.
         prefixes.sort(key=lambda item: len(item[0]), reverse=True)
         self._logger_prefixes = prefixes
-
-        registry = er.async_get(self.hass)
-        self._entities_by_entry = {
-            entry.entry_id: [
-                entity.entity_id
-                for entity in er.async_entries_for_config_entry(registry, entry.entry_id)
-            ]
-            for entry in self.hass.config_entries.async_entries()
-        }
 
     def _domain_for_logger(self, logger_name: str) -> str | None:
         for prefix, domain in self._logger_prefixes:
@@ -509,37 +526,36 @@ class IntegrationHealth:
         self._store.async_schedule_save()
 
     def _async_sample_unavailable_ratios(self) -> None:
-        if self._started_at is None:
-            return
-        if dt.utcnow() - self._started_at < STARTUP_GRACE:
+        if not self.startup_settled:
             return
 
         now_epoch = dt.utcnow().timestamp()
         cutoff = now_epoch - UNAVAILABLE_SAMPLE_WINDOW.total_seconds()
 
-        for entry_id, entity_ids in self._entities_by_entry.items():
-            if not entity_ids:
-                continue
+        registry = er.async_get(self.hass)
+        for entry in self.hass.config_entries.async_entries():
             unavailable = 0
             total = 0
-            for entity_id in entity_ids:
-                state = self.hass.states.get(entity_id)
+            for entity in er.async_entries_for_config_entry(registry, entry.entry_id):
+                state = self.hass.states.get(entity.entity_id)
                 if state is None:
                     continue
+                if state.state == STATE_UNKNOWN and state.domain in NORMAL_UNKNOWN_DOMAINS:
+                    continue
                 total += 1
-                if state.state in ("unavailable", "unknown"):
+                if state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
                     unavailable += 1
-            if total == 0:
-                continue
 
-            samples = self._unavail_samples.setdefault(entry_id, [])
-            samples.append((now_epoch, unavailable / total))
-            self._unavail_samples[entry_id] = [s for s in samples if s[0] >= cutoff]
+            samples = [s for s in self._unavail_samples.get(entry.entry_id, []) if s[0] >= cutoff]
+            if total:
+                samples.append((now_epoch, unavailable / total))
+            self._unavail_samples[entry.entry_id] = samples
+        self._restored_ratios = {}
 
     def _mean_unavailable_ratio(self, entry_id: str) -> float:
         samples = self._unavail_samples.get(entry_id)
         if not samples:
-            return 0.0
+            return self._restored_ratios.get(entry_id, 0.0)
         return sum(ratio for _, ratio in samples) / len(samples)
 
     def _async_roll_all_records(self) -> None:
@@ -593,7 +609,7 @@ class IntegrationHealth:
             )
 
     def _async_finalize_check(
-        self, check: str, items: list[tuple[dict, str, dict[str, str]]]
+        self, check: str, items: list[tuple[dict, str, dict[str, str]]], *, mirror: bool = True
     ) -> list[dict]:
         active_ids: set[str] = set()
         findings: list[dict] = []
@@ -605,7 +621,11 @@ class IntegrationHealth:
             if stored.get("status") == STATUS_DISMISSED:
                 # A dismissed finding keeps its row in the table but loses its Repairs issue.
                 ir.async_delete_issue(self.hass, DOMAIN, finding["id"])
-            elif finding["severity"] == SEVERITY_INFO or finding.get("acknowledged_by_design"):
+            elif (
+                not mirror
+                or finding["severity"] == SEVERITY_INFO
+                or finding.get("acknowledged_by_design")
+            ):
                 # INFO and acknowledged-by-design rows never page through Repairs; the delete also clears a stale issue.
                 ir.async_delete_issue(self.hass, DOMAIN, finding["id"])
             else:
@@ -642,7 +662,7 @@ class IntegrationHealth:
 
     async def _async_sweep_misconfig(self) -> list[dict]:
         # Nothing is evaluated and no finding is touched until HA has finished starting plus STARTUP_GRACE.
-        if self._started_at is None or dt.utcnow() - self._started_at < STARTUP_GRACE:
+        if not self.startup_settled:
             _LOGGER.debug(
                 "HA SOC: skipping misconfiguration sweep, still inside the startup grace"
             )
@@ -670,6 +690,7 @@ class IntegrationHealth:
             self._check_storage_file_modes,
             self._check_config_mapping_addons,
             self._check_backup_protection,
+            self._check_backup_freshness,
             self._check_samba_config_share,
             self._check_broken_entity_references,
             self._check_unknown_service_references,
@@ -1711,10 +1732,9 @@ class IntegrationHealth:
             }))
         return self._async_finalize_check("config_mapping_addon", items)
 
-    async def _check_backup_protection(self) -> list[dict]:
-        """check="backup_unprotected" - MEDIUM. Reads .storage/backup executor-side:
-        password null-ness only, and the per-agent protected booleans."""
-        # ha-soc-allow: storage_file_access reads password null-ness and protected booleans only (SEC-7)
+    async def _async_read_backup_store(self) -> dict[str, Any] | None:
+        """The fields the backup checks use, {"absent": True} without a store, None when unreadable."""
+        # ha-soc-allow: storage_file_access password null-ness, protection, schedule, dates, selection only (SEC-7)
         path = self.hass.config.path(".storage", "backup")
 
         def _read() -> dict[str, Any] | None:
@@ -1725,24 +1745,18 @@ class IntegrationHealth:
                 return {"absent": True}
             except (OSError, ValueError):
                 return None
-            config = ((raw.get("data") or {}).get("config")) or {}
-            create = config.get("create_backup") or {}
-            agents = config.get("agents") or {}
-            return {
-                "absent": False,
-                "password_set": create.get("password") is not None,
-                "agent_ids": sorted(agents),
-                "unprotected_agents": sorted(
-                    agent_id
-                    for agent_id, agent in agents.items()
-                    if isinstance(agent, dict) and agent.get("protected") is False
-                ),
-            }
+            return {"absent": False, **select_fields(raw)}
 
-        self.backup_unreadable = BACKUP_STORE_UNREADABLE
         info = await self.hass.async_add_executor_job(_read)
         if info is None:
-            _LOGGER.debug("Skipping backup_unprotected check: could not read %s", path)
+            _LOGGER.debug("Skipping a backup check: could not read %s", path)
+        return info
+
+    async def _check_backup_protection(self) -> list[dict]:
+        """check="backup_unprotected" - MEDIUM."""
+        self.backup_unreadable = BACKUP_STORE_UNREADABLE
+        info = await self._async_read_backup_store()
+        if info is None:
             return []
         self.backup_unreadable = None
         if info["absent"]:
@@ -1784,6 +1798,101 @@ class IntegrationHealth:
                 "title": finding["title"], "summary": finding["summary"],
             })],
         )
+
+    async def _check_backup_freshness(self) -> list[dict]:
+        """checks backup_no_schedule, backup_stale, backup_local_only and backup_app_uncovered."""
+        self.backup_status = None
+        info = await self._async_read_backup_store()
+        if info is None:
+            return []
+        if info["absent"]:
+            info = {**select_fields({}), "schedule": {"recurrence": "never"}}
+        try:
+            age = backup_age(info, dt.utcnow())
+        except ValueError as err:
+            _LOGGER.debug("Skipping the backup age checks: %s", err)
+            return []
+
+        scheduled = age["scheduled"]
+        completed = dt.parse_datetime(age["last_completed"]) if age["last_completed"] else None
+        last = (
+            f"The last automatic backup completed on {dt.as_local(completed).date().isoformat()}."
+            if completed is not None
+            else "No automatic backup has ever completed."
+        )
+
+        def _finalize(
+            check: str, active: bool, severity: str, title: str, summary: str, detail: dict, *, mirror: bool = True
+        ) -> list[dict]:
+            if not active:
+                return self._async_finalize_check(check, [])
+            finding = _new_finding(
+                f"misconfig:{check}", check, severity, title=title, summary=summary, detail=detail
+            )
+            return self._async_finalize_check(
+                check,
+                [(finding, GENERIC_ISSUE_TRANSLATION_KEY, {"title": title, "summary": summary})],
+                mirror=mirror,
+            )
+
+        findings = _finalize(
+            "backup_no_schedule", not scheduled, SEVERITY_LOW,
+            "No automatic backup is scheduled",
+            f"{last} Set a schedule under Settings > System > Backups. If this "
+            "system is backed up another way, dismiss this finding.",
+            {"last_completed": age["last_completed"]},
+        )
+        # Core's own Repairs issue already reports a failed backup, so the finding stays in the panel only.
+        core_issue = ir.async_get(self.hass).async_get_issue("backup", "automatic_backup_failed")
+        findings += _finalize(
+            "backup_stale", age["overdue"], SEVERITY_MEDIUM,
+            "The automatic backup is overdue",
+            f"{last} With the current schedule it is overdue after "
+            f"{age['limit_days']} days. A backup counts as completed only when it "
+            "reached every selected location, so a copy may exist in some of them. "
+            "Check Settings > System > Backups.",
+            {"last_completed": age["last_completed"], "limit_days": age["limit_days"]},
+            mirror=core_issue is None or not core_issue.active,
+        )
+        local_only = scheduled and is_local_only(info)
+        findings += _finalize(
+            "backup_local_only", local_only, SEVERITY_LOW,
+            "Automatic backups are kept only on this system",
+            "The only selected location is this system's own storage, so a failed "
+            "disk takes the backups with it. Add a network or cloud location under "
+            "Settings > System > Backups.",
+            {"locations": info["target_agent_ids"]},
+        )
+
+        uncovered = self._uncovered_backup_apps(info) if scheduled else []
+        if uncovered is not None:
+            findings += _finalize(
+                "backup_app_uncovered", bool(uncovered), SEVERITY_LOW,
+                "Running apps are not in the automatic backup",
+                "The automatic backup leaves out these running apps, so their data "
+                "and settings would be lost with this system: "
+                + ", ".join(uncovered[:DETAIL_ITEMS_CAP])
+                + ". Select them under Settings > System > Backups, or dismiss this "
+                "finding if they hold nothing worth keeping.",
+                _capped_detail("apps", uncovered),
+            )
+
+        self.backup_status = {
+            **age,
+            "protected": info["password_set"] and not info["unprotected_agents"],
+            "local_only": local_only,
+            "uncovered_apps": len(uncovered) if uncovered is not None else None,
+        }
+        return findings
+
+    def _uncovered_backup_apps(self, info: dict[str, Any]) -> list[str] | None:
+        """Running apps outside the automatic backup, or None while the Supervisor's app list is not ready."""
+        from homeassistant.helpers.hassio import is_hassio
+
+        if not is_hassio(self.hass):
+            return []
+        apps = cached_addons_info(self.hass)
+        return uncovered_apps(info, apps) if apps is not None else None
 
     async def _check_samba_config_share(self) -> list[dict]:
         """check="samba_unauthenticated" - HIGH. Only option KEY presence and value
