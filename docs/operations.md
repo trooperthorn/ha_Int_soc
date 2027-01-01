@@ -399,7 +399,7 @@ through Home Assistant's own view editor and commits it back to the file.
 
 ## Access file
 
-`<config>/ha_soc/access.yaml` lists kiosks and account settings. The owner edits it under Identity, Users & Access, Kiosks & Access File, or with any editor. Nothing changes until the owner applies the listed changes there.
+`<config>/ha_soc/access.yaml` lists kiosks and account settings. The owner adds and removes kiosks under Identity, Users & Access, Kiosks & Access by picking a network device and an account, or edits the file there or with any editor. The pickers rewrite the file, so comments in it are not kept. Nothing changes until the owner applies the listed changes there.
 
 ```yaml
 version: 1

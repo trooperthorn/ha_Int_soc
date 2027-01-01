@@ -11,8 +11,10 @@ import {
   devicesForIntegrationPath,
   entitiesForDomainPath,
   SocTab,
+  labelForTab,
 } from "../nav";
 import {
+  ActionItem,
   DashboardSummary,
   Detection,
   GeoLayer,
@@ -30,7 +32,9 @@ import {
   fetchDashboardSummary,
   fetchDashboardDevices,
   fetchDashboardIntegrations,
+  bulkSetDetectionStatus,
   fetchAccessInfo,
+  fetchActionQueue,
   fetchDetections,
   fetchGeoSummary,
   fetchRisk,
@@ -597,8 +601,28 @@ export class HaSocDashboardView extends HaSocCustomizableView {
       }
       .priority-actions {
         display: flex;
+        flex-wrap: wrap;
         gap: 6px;
         white-space: nowrap;
+      }
+      .action-title {
+        font-weight: 600;
+      }
+      .action-title .muted {
+        font-weight: 400;
+      }
+      .action-why,
+      .action-next {
+        font-size: 12.5px;
+        margin-top: 2px;
+        max-width: 70ch;
+      }
+      .action-why {
+        opacity: 0.75;
+      }
+      .action-detail td {
+        font-size: 12.5px;
+        border-top: none;
       }
       .status-tile.partial {
         background: rgba(250, 178, 25, 0.15);
@@ -747,6 +771,8 @@ export class HaSocDashboardView extends HaSocCustomizableView {
   @state() private _peripherals: PeripheralOverview | null = null;
   @state() private _security: SecurityOverview | null = null;
   @state() private _detections: Detection[] = [];
+  @state() private _actions: ActionItem[] = [];
+  @state() private _openAction: string | null = null;
   @state() private _risk: Record<string, RiskResult> = {};
   @state() private _users: HaSocUser[] = [];
   @state() private _loading = true;
@@ -799,7 +825,7 @@ export class HaSocDashboardView extends HaSocCustomizableView {
     this._loading = true;
     this._error = null;
     try {
-      const [summary, deviceOverview, integrationOverview, peripherals, security, detections, risk, users] =
+      const [summary, deviceOverview, integrationOverview, peripherals, security, detections, risk, users, actions] =
         await Promise.all([
           fetchDashboardSummary(this.hass),
           fetchDashboardDevices(this.hass),
@@ -809,7 +835,9 @@ export class HaSocDashboardView extends HaSocCustomizableView {
           fetchDetections(this.hass, "open"),
           fetchRisk(this.hass),
           fetchUsers(this.hass),
+          fetchActionQueue(this.hass),
         ]);
+      this._actions = actions.items;
       this._summary = summary;
       this._deviceOverview = deviceOverview;
       this._integrationOverview = integrationOverview;
@@ -834,6 +862,79 @@ export class HaSocDashboardView extends HaSocCustomizableView {
   private async _onResolve(id: string) {
     await setDetectionStatus(this.hass, id, "resolved");
     await this._load();
+  }
+
+  private async _onBulk(item: ActionItem, status: "ack" | "resolved") {
+    const ids = item.detection_ids ?? [];
+    const verb = status === "ack" ? "Acknowledge" : "Resolve";
+    if (ids.length > 1 && !confirm(`${verb} all ${ids.length}: ${item.title}?`)) return;
+    await bulkSetDetectionStatus(this.hass, ids, status);
+    await this._load();
+  }
+
+  private _renderAction(item: ActionItem) {
+    const open = this._openAction === item.id;
+    const rows = item.detection_ids
+      ? this._detections
+          .filter((detection) => detection.status === "open" && `detection:${detection.rule_id}` === item.id)
+          .sort((a, b) => new Date(b.last_seen).getTime() - new Date(a.last_seen).getTime())
+      : [];
+    return html`
+      <tr>
+        <td><span class="state-pill ${SEVERITY_PILL[item.severity] ?? ""}">${capitalize(item.severity)}</span></td>
+        <td>
+          <div class="action-title">
+            ${item.title}${item.detection_ids && item.count > 1 ? html` <span class="muted">and ${item.count - 1} more like it</span>` : nothing}
+          </div>
+          <div class="action-why">${item.why}</div>
+          <div class="action-next"><strong>Next step:</strong> ${item.action}</div>
+        </td>
+        <td title=${item.newest ? new Date(item.newest).toLocaleString() : ""}>
+          ${item.newest ? relativeTime(item.newest) : ""}
+        </td>
+        <td>
+          <span class="priority-actions">
+            ${item.detection_ids
+              ? html`
+                  <button class="ha-btn" aria-expanded=${open} @click=${() => (this._openAction = open ? null : item.id)}>
+                    ${open ? "Hide" : "Show"}
+                  </button>
+                  <button class="ha-btn" @click=${() => this._onBulk(item, "ack")}>Ack all</button>
+                  <button class="ha-btn" @click=${() => this._onBulk(item, "resolved")}>Resolve all</button>
+                `
+              : nothing}
+            ${item.tab
+              ? html`<button class="ha-btn" @click=${() => this._goto(item.tab as SocTab)}>
+                  Open ${labelForTab(item.tab as SocTab)}
+                </button>`
+              : nothing}
+            ${item.ha_path
+              ? html`<button class="ha-btn" @click=${() => navigateToHaPath(item.ha_path!)}>Open integration</button>`
+              : nothing}
+          </span>
+        </td>
+      </tr>
+      ${open
+        ? rows.map(
+            (detection) => html`
+              <tr class="action-detail">
+                <td></td>
+                <td>${detection.title}${detection.user_id ? html` <span class="muted">${this._nameFor(detection.user_id)}</span>` : nothing}</td>
+                <td title=${new Date(detection.last_seen).toLocaleString()}>${relativeTime(detection.last_seen)}</td>
+                <td>
+                  <span class="priority-actions">
+                    <button class="ha-btn" @click=${() => this._onAck(detection.id)}>Ack</button>
+                    <button class="ha-btn" @click=${() => this._onResolve(detection.id)}>Resolve</button>
+                  </span>
+                </td>
+              </tr>
+            `
+          )
+        : nothing}
+      ${open && rows.length < item.count
+        ? html`<tr class="action-detail"><td></td><td colspan="3" class="muted">Showing the newest ${rows.length} of ${item.count}.</td></tr>`
+        : nothing}
+    `;
   }
 
   private _nameFor(userId: string | null): string {
@@ -963,9 +1064,6 @@ export class HaSocDashboardView extends HaSocCustomizableView {
     const missing = (posture.missing_terms ?? []).map(
       (term) => HaSocDashboardView.POSTURE_TERM_LABELS[term] ?? term
     );
-    const openDetections = this._detections
-      .filter((detection) => detection.status === "open")
-      .sort((a, b) => new Date(b.last_seen).getTime() - new Date(a.last_seen).getTime());
     const highPriorityDetections =
       (summary.detection_severity_counts.critical ?? 0) + (summary.detection_severity_counts.high ?? 0);
     const criticalHighFindings = devices.devices.reduce(
@@ -1137,40 +1235,19 @@ export class HaSocDashboardView extends HaSocCustomizableView {
         <div class="card-head">
           <div>
             <h3>Priority queue</h3>
-            <div class="metric-context">Protected details; acknowledgement and remediation stay in this console</div>
-            ${summary.open_detections_count > openDetections.length
-              ? html`<div class="metric-context">Showing the newest ${openDetections.length} of ${summary.open_detections_count}</div>`
-              : nothing}
+            <div class="metric-context">Open work across the console, grouped by what to do about it; most severe first</div>
           </div>
         </div>
-        ${!openDetections.length
-          ? html`<div class="empty">No open detections. The priority queue is clear.</div>`
+        ${!this._actions.length
+          ? html`<div class="empty">Nothing needs attention. The priority queue is clear.</div>`
           : html`
               <div class="priority-table-wrap">
                 <table>
                   <thead>
-                    <tr><th>Priority</th><th>Finding</th><th>User</th><th>Status</th><th>Last seen</th><th></th></tr>
+                    <tr><th>Priority</th><th>What and why</th><th>Last seen</th><th></th></tr>
                   </thead>
                   <tbody>
-                    ${openDetections.map(
-                      (detection) => html`
-                        <tr>
-                          <td>
-                            <span class="state-pill ${SEVERITY_PILL[detection.severity] ?? ""}">${capitalize(detection.severity)}</span>
-                          </td>
-                          <td>${detection.title}</td>
-                          <td>${this._nameFor(detection.user_id)}</td>
-                          <td>Open</td>
-                          <td title=${new Date(detection.last_seen).toLocaleString()}>${relativeTime(detection.last_seen)}</td>
-                          <td>
-                            <span class="priority-actions">
-                              <button class="ha-btn" @click=${() => this._onAck(detection.id)}>Ack</button>
-                              <button class="ha-btn" @click=${() => this._onResolve(detection.id)}>Resolve</button>
-                            </span>
-                          </td>
-                        </tr>
-                      `
-                    )}
+                    ${this._actions.map((item) => this._renderAction(item))}
                   </tbody>
                 </table>
               </div>

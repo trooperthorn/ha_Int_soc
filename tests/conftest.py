@@ -52,3 +52,34 @@ def hass_tmp_config_dir(tmp_path: pathlib.Path, shared_config_dir: str) -> str:
         source, tmp_path, symlinks=True, dirs_exist_ok=True, ignore=_skip_runtime
     )
     return str(tmp_path)
+
+
+_PACKAGE_DIR = pathlib.Path(__file__).resolve().parent.parent / "custom_components" / "ha_soc"
+_SHARED_SCAN_CACHE: dict = {}
+
+
+@pytest.fixture(autouse=True)
+def _reuse_own_source_scan(request, monkeypatch):
+    """Parse HA SOC's own source once per session instead of once per test.
+
+    Setup scans every installed integration, ha_soc included, and each test builds a
+    scanner with an empty cache. Only ha_soc's own files are shared, and _scan_file still
+    compares time and size. Scanner and performance tests keep the real behaviour.
+    """
+    if request.module.__name__.rpartition(".")[2].startswith(("test_scanner", "test_perf")):
+        return
+    from custom_components.ha_soc import scanner
+
+    real = scanner._scan_file
+
+    def _scan_file(path, directory, domain, cache):
+        if not pathlib.Path(path).resolve().is_relative_to(_PACKAGE_DIR):
+            return real(path, directory, domain, cache)
+        hits = real(path, directory, domain, _SHARED_SCAN_CACHE)
+        rel_path = str(path.relative_to(directory))
+        entry = _SHARED_SCAN_CACHE.get(domain, {}).get(rel_path)
+        if cache is not None and entry is not None:
+            cache.setdefault(domain, {})[rel_path] = entry
+        return hits
+
+    monkeypatch.setattr(scanner, "_scan_file", _scan_file)

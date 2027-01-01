@@ -8,7 +8,9 @@ Open items moved out of code comments, dated when they were recorded. Larger spr
 - 2026-09-22 ha_app_kiosk Chromium SIGILL: `traps: chromium ... trap invalid opcode` at a constant code offset, 19 times in 3.5 hours on the 2026-09-22 event, most likely the unpinned Alpine edge Chromium base in `wayland-kiosk/Dockerfile`. It produces roughly 200 coredump events a day, which rotates the host journal fast enough to threaten evidence for a real crash-forensics event; pin the Chromium version or try `--disable-gpu`/`--use-gl=swiftshader` and confirm the offset stops recurring. Not started; tracked here rather than in this integration because the fix belongs in ha_app_kiosk.
 - 2026-09-22 crash_forensics.py's identifier resolution, the `boots/-1` line-count cap behaviour, and whether `hass.data[DATA_COMPONENT].send_command` is the only way to reach `/host/logs/...` text (versus a raw aiohttp session) are all unverified against a live Supervisor; see docs/CRASH-FORENSICS.md's Unverified section.
 - 2026-12-14 Probe pairing loss is silent and has no panel recovery. On the live install every Probe poll (syslog receiver, SNMP, netscan, firewall) was rejected with `reason=bad_secret` from 2026-12-12 to 2026-12-14, so the syslog receiver never bound UDP 5514 while Settings still showed it "listening" from a two-day-old status. What changed the secret is unknown. `ha_soc/firewall/reset_pairing` fixed it, but no panel control sends it, although `docs/operations.md` describes it as an owner action. Wanted: a Reset pairing button on the Host Probe card, a Repairs issue when `bad_secret` rejections persist past `PROBE_NOT_REPORTING_GRACE`, and a stale marker on `syslog_receiver_status` when `reported_at` is old. Not started.
-- 2026-12-14 .grype.yaml: remove the sqlite-libs CVE-2026-119586 ignore once Alpine 3.24 ships a sqlite newer than 3.54.1-r0 that the secdb lists as fixing it; re-check with `curl https://secdb.alpinelinux.org/v3.24/main.json` on the next base-image bump.
+- 2026-12-26 .grype.yaml: remove the curl ignores once Alpine 3.24 ships curl 8.24.0 or newer (alpine/aports merge request 113968); re-check with `curl https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/APKINDEX.tar.gz | tar -xzO APKINDEX | grep -A1 '^P:curl$'`.
+- 2026-12-30 .grype.yaml: remove the busybox CVE-2026-157324 ignores once Alpine 3.24 ships a busybox newer than 1.37.0-r35 that `https://secdb.alpinelinux.org/v3.24/main.json` lists as fixing it. Review sooner if the Terminal's httpd ever serves a path without the paired credential, or if a CGI script starts making outbound requests.
+- 2026-12-30 .grype.yaml: remove the libcrypto3 and libssl3 CVE-2026-120664 ignores once Alpine 3.24 ships OpenSSL 3.5.11 or newer; re-check with `curl https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/APKINDEX.tar.gz | tar -xzO APKINDEX | grep -A1 '^P:libcrypto3$'`.
 - 2026-09-22 hacs_updates.py owner filter and bounded-concurrent refresh: verify wall-clock time on the real 133-repository install (this was built and unit-tested against a fake HACS; the concurrency win is only proven against HACS's own documented `@concurrent(concurrenttasks=10)` limit, not measured live) and confirm the owner chips and live progress line render correctly against the real panel before relying on them for the next multi-minute refresh.
 - 2026-09-03 unifi_core.py `network_snapshot`: verify the `network_table` row id key (`_id`) and the numeric VLAN id key (`vlan`) against a live controller.
 - 2026-09-03 unifi.py `_resolve_site_id`: verify the site identifier key; the Integration API uses `id`, legacy `name` and `_id`.
@@ -104,3 +106,21 @@ Left open when the ten phases of `NETWORK-INVENTORY-DESIGN.md` were built.
 - From the Vedetta comparison, outside this feature: an OpenSSF Scorecard
   workflow. Signed Probe images are already listed above as deferred.
 
+## Workflow review against the live install (2026-12-30)
+
+Found while reading the live install (2026.12.27.1) through the WebSocket API. The grouped priority queue and the kiosk pickers shipped with this review; the rest is open.
+
+- Detections of one condition are stored once per occurrence: 13 open `audit_cap_eviction` rows and 23 `brute_force_ip` rows for one address. Raise `recurrence_count` on the open row instead of adding a row.
+- A detection title can show a raw user id (`mass_entity_burst`); resolve it to the account name when the detection is written.
+- A brute-force detection whose address belongs to a kiosk or a known inventory device should say so and link to the device; on the live install the address was a kiosk tablet.
+- Tabs do not accept a filter from a link, apart from the Network clients table. The queue opens the right tab but not the right rows; add a filter to `ha-soc-navigate` for the scanner, Network Devices and Entity Reliability tabs.
+- Network Security findings (38 broad firewall policies on the live install, none with a decision) are not in the priority queue because they need a live UniFi read. Cache the last findings in the store so the queue can count them.
+- Findings have no bulk status change. 28 medium code findings of a few patterns each need one click and one note per row.
+- 34 of 64 inventory devices were unreviewed and none acknowledged; offer "acknowledge all on this network" after the learning period.
+- The audit log is 92 percent `service_call` records by size, which is what evicts the rest. Offer a per-category retention or a sampling choice in Settings, and say so in the eviction detection.
+- A configured connector that cannot be reached (Technitium on the live install) shows only on its own tab; add it to the queue.
+- Kiosks: a kiosk made before the pickers can have a duplicate account (`kitchen-kiosk` next to `Kitchen Kiosk`). Offer to move a kiosk to another account and to deactivate the leftover one.
+- Kiosks: UniFi's fixed-IP flag is not read. Read it where the API offers it, so the address warning is a fact and not advice.
+- Manifest: `categories` and `connectivity` are missing (hassfest warns, the HACS action warns), and the README has no Marketplace exclude markers.
+- Entities: three sensor classes implement `async_added_to_hass` without `async_entity_id_changed`; the fallback ends in 2027.11.
+- `supervisor_api.py` still mentions `hassio.const.DATA_COMPONENT`; confirm the import is only the fallback path.

@@ -2465,6 +2465,71 @@ export const applyAccessPolicy = (hass: HomeAssistant, reviewId: string) =>
 export const issueKioskPassword = (hass: HomeAssistant, kiosk: string) =>
   ws<{ username: string; password: string }>(hass, { type: "ha_soc/access/issue_password", kiosk });
 
+export interface KioskDeviceCandidate {
+  id: string;
+  name: string;
+  address: string;
+  mac: string | null;
+  wired: boolean | null;
+  vlan: number | string | null;
+  last_seen: string | null;
+  notes: string[];
+  // The kiosk already using this address, if any.
+  kiosk: string | null;
+}
+
+export interface KioskAccountCandidate {
+  id: string;
+  name: string;
+  is_active: boolean;
+  local_only: boolean;
+  kiosk: string | null;
+  // Why this account cannot be a kiosk account; null when it can.
+  reason: string | null;
+}
+
+export const fetchKioskCandidates = (hass: HomeAssistant) =>
+  ws<{ devices: KioskDeviceCandidate[]; accounts: KioskAccountCandidate[] }>(hass, {
+    type: "ha_soc/access/candidates",
+  });
+
+export const setKiosk = (
+  hass: HomeAssistant,
+  kiosk: { name: string; user: string; sign_in: string; address: string | null },
+  expectedSha256: string | null
+) =>
+  ws<AccessPolicyState>(hass, {
+    type: "ha_soc/access/set_kiosk",
+    name: kiosk.name,
+    user: kiosk.user,
+    sign_in: kiosk.sign_in,
+    address: kiosk.address,
+    expected_sha256: expectedSha256,
+  });
+
+export const removeKiosk = (hass: HomeAssistant, name: string, expectedSha256: string | null) =>
+  ws<AccessPolicyState>(hass, { type: "ha_soc/access/remove_kiosk", name, expected_sha256: expectedSha256 });
+
+// --- Action queue ------------------------------------------------------------
+
+export interface ActionItem {
+  id: string;
+  source: string;
+  severity: "critical" | "high" | "medium" | "low" | "info";
+  title: string;
+  count: number;
+  why: string;
+  action: string;
+  // The console tab that owns this work; null when it is handled in the queue or in Home Assistant.
+  tab: string | null;
+  ha_path?: string;
+  newest: string | null;
+  detection_ids?: string[];
+}
+
+export const fetchActionQueue = (hass: HomeAssistant) =>
+  ws<{ items: ActionItem[] }>(hass, { type: "ha_soc/actions/list" });
+
 // --- UniFi configuration ledger (CM-6) -------------------------------------
 
 export interface LedgerRow {

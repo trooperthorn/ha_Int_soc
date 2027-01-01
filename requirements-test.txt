@@ -1,4 +1,6 @@
 pytest-homeassistant==2026.12.2
+# CI runs the suite on four workers (test.yml).
+pytest-xdist==3.8.0
 home-assistant-frontend==20261125.7
 # Core's hassio component imports it and the harness does not install it; the pin
 # equals the line in that core's package_constraints.txt.
