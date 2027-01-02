@@ -1,0 +1,94 @@
+name: Security
+# Forgejo copy of .github/workflows/security.yml. These jobs run only on GitHub,
+# after each mirrored push: codeql (CodeQL (GitHub code scanning)); terminal-image-security (Docker image build); probe-image-security (Docker image build).
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "23 7 * * 1"
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels its outdated run. Every other run gets its
+# own group. The name is literal because github.workflow names the caller when
+# release.yml reuses a workflow.
+concurrency:
+  group: security-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+
+  python-security:
+    name: Python static security checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: https://github.com/actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+      # 1.8.6 cannot parse Python 3.14 source: it logged an exception for every
+      # file and still exited 0, so the step checked nothing. 1.9.4 parses 3.14.
+      - name: Install pinned scanner
+        run: pip install "bandit==1.9.4"
+      - name: Compile Python
+        run: python -m compileall -q custom_components tests
+      - name: Bandit medium/high findings
+        # B104: the all-interface probe listener is intentional; the add-on firewall and auth boundary are its controls.
+        run: bandit -q -r custom_components/ha_soc -ll -s B104
+
+  frontend-security:
+    name: Frontend dependency audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: https://github.com/actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: custom_components/ha_soc/frontend/package-lock.json
+      - working-directory: custom_components/ha_soc/frontend
+        run: npm ci
+      - working-directory: custom_components/ha_soc/frontend
+        run: npm audit --audit-level=moderate
+
+  shell-security:
+    name: ShellCheck probe boundary
+    runs-on: ubuntu-latest
+    steps:
+      - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # GitHub's runner image ships ShellCheck; the Forgejo runner image does not.
+      - name: Install ShellCheck
+        run: apt-get update -qq && apt-get install -y -qq shellcheck
+      - name: Check shell programs
+        # with-contenv shebang, so the shell is declared; SC1091 skips the /usr/lib source that only exists in the image.
+        run: find ha_soc_probe/rootfs ha_soc_terminal/rootfs -type f \( -name '*.sh' -o -path '*/services.d/*/run' -o -path '*/usr/local/bin/*' -o -path '*/cgi-bin/*' \) -print0 | xargs -0 shellcheck --shell=bash --exclude=SC1091
+
+  # CodeQL runs only on GitHub. Semgrep takes its place here; findings fail the
+  # job and appear in its log, because Forgejo has no code-scanning view.
+  semgrep:
+    name: Semgrep (python)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: https://github.com/actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+      - name: Install pinned scanner
+        run: pip install "semgrep==1.190.0"
+      # Excluded rules, reviewed 2027-01-02. Left out here and not with nosemgrep
+      # comments, because a change under custom_components makes a release.
+      # - insecure-file-permissions: flags chmod 0o700 on private directories. Bandit B103 still covers loose modes.
+      # - python-logger-credential-disclosure: external_audit.py logs the source name, not the secret. CodeQL on GitHub
+      #   still covers clear-text logging.
+      - name: Semgrep python ruleset
+        run: >-
+          semgrep scan --config p/python --error --metrics=off
+          --exclude-rule python.lang.security.audit.insecure-file-permissions.insecure-file-permissions
+          --exclude-rule python.lang.security.audit.logging.logger-credential-leak.python-logger-credential-disclosure
+          custom_components
